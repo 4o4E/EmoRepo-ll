@@ -62,21 +62,22 @@ function injectStyle() {
     #${PANEL_ID} .er-edit-count { flex: 0 0 auto; color: var(--text_secondary, currentColor); font-size: 11px; white-space: nowrap; }
     #${PANEL_ID} [hidden] { display: none !important; }
     #${PANEL_ID}[data-multi-select="true"] .er-sync { display: none; }
-    #${PANEL_ID} .er-panel-body { display: grid; grid-template-columns: minmax(0, 1fr) 66px; min-height: 0; }
+    #${PANEL_ID} .er-panel-body { display: grid; grid-template-columns: minmax(0, 1fr) 56px; min-height: 0; }
     #${PANEL_ID} .er-content { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; scroll-behavior: smooth; }
     #${PANEL_ID} .er-sidebar { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); }
     #${PANEL_ID} .er-rail-fixed:empty { display: none; }
     #${PANEL_ID} .er-recent-slot { padding: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
     #${PANEL_ID} .er-collapsed-slot { padding: 0; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
     #${PANEL_ID} .er-tabs { min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 1px; padding: 0; overflow-x: hidden; overflow-y: auto; }
-    #${PANEL_ID} .er-tab, #${PANEL_ID} .er-collapsed-toggle { position: relative; width: 100%; min-height: 62px; flex: 0 0 auto; border: 0; border-radius: 8px; padding: 0; overflow: hidden; background: transparent; color: inherit; cursor: pointer; }
+    #${PANEL_ID} .er-tab, #${PANEL_ID} .er-collapsed-toggle { position: relative; width: 100%; min-height: 54px; flex: 0 0 auto; border: 0; border-radius: 7px; padding: 0; overflow: hidden; background: transparent; color: inherit; cursor: pointer; }
     #${PANEL_ID} .er-tab:hover, #${PANEL_ID} .er-tab[data-active="true"], #${PANEL_ID} .er-collapsed-toggle:hover, #${PANEL_ID} .er-collapsed-toggle[data-expanded="true"] { background: color-mix(in srgb, currentColor 11%, transparent); }
-    #${PANEL_ID} .er-tab[data-active="true"]::before { content: ""; position: absolute; left: 0; top: 15px; width: 3px; height: 32px; border-radius: 9px; background: var(--brand_standard, #0099ff); }
-    #${PANEL_ID} .er-tab-image, #${PANEL_ID} .er-tab-fallback { width: 56px; height: 56px; margin: 3px auto; display: block; border-radius: 9px; background: rgb(0 0 0 / 8%); object-fit: cover; pointer-events: none; }
-    #${PANEL_ID} .er-tab-fallback { display: grid; place-items: center; font-size: 22px; }
-    #${PANEL_ID} .er-tab-label { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 0; background: rgb(0 0 0 / 58%); color: #fff; font-size: 11px; line-height: 16px; text-align: center; text-overflow: ellipsis; text-shadow: rgb(0 0 0 / 35%) 0 1px 1px; white-space: nowrap; }
-    #${PANEL_ID} .er-collapsed-icon { width: 100%; height: 44px; margin: 0; display: grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, currentColor 9%, transparent); font-size: 22px; line-height: 1; }
-    #${PANEL_ID} .er-collapsed-label { display: block; overflow: hidden; margin: 0; color: var(--text_secondary, currentColor); font-size: 11px; line-height: 16px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+    #${PANEL_ID} .er-tabs > .er-collapsed-toggle[data-expanded="true"] { position: sticky; top: 0; bottom: 0; z-index: 3; background: var(--background-color-cb, var(--bg_top_standard, #fff)); box-shadow: 0 -1px 0 color-mix(in srgb, currentColor 12%, transparent), 0 1px 0 color-mix(in srgb, currentColor 12%, transparent); }
+    #${PANEL_ID} .er-tab[data-active="true"]::before { content: ""; position: absolute; left: 0; top: 12px; width: 3px; height: 30px; border-radius: 9px; background: var(--brand_standard, #0099ff); }
+    #${PANEL_ID} .er-tab-image, #${PANEL_ID} .er-tab-fallback { width: 48px; height: 48px; margin: 3px auto; display: block; border-radius: 8px; background: rgb(0 0 0 / 8%); object-fit: cover; pointer-events: none; }
+    #${PANEL_ID} .er-tab-fallback { display: grid; place-items: center; font-size: 19px; }
+    #${PANEL_ID} .er-tab-label { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 0; background: rgb(0 0 0 / 58%); color: #fff; font-size: 10px; line-height: 14px; text-align: center; text-overflow: ellipsis; text-shadow: rgb(0 0 0 / 35%) 0 1px 1px; white-space: nowrap; }
+    #${PANEL_ID} .er-collapsed-icon { width: 100%; height: 38px; margin: 0; display: grid; place-items: center; border-radius: 7px; background: color-mix(in srgb, currentColor 9%, transparent); font-size: 20px; line-height: 1; }
+    #${PANEL_ID} .er-collapsed-label { display: block; overflow: hidden; margin: 0; color: var(--text_secondary, currentColor); font-size: 10px; line-height: 14px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
     #${PANEL_ID} .er-status { padding: 14px; white-space: pre-wrap; overflow: auto; }
     #${PANEL_ID} .er-folder { padding: 0 6px 8px; }
     #${PANEL_ID} .er-folder-title { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 2px 5px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 86%, transparent); color: var(--text_primary, currentColor); font-size: 13px; font-weight: 650; backdrop-filter: blur(12px); }
@@ -88,10 +89,10 @@ function injectStyle() {
     #${PANEL_ID} .er-item[data-selected="true"]::after { content: "✓"; position: absolute; top: 5px; right: 5px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--brand_standard, #0099ff); color: #fff; font-size: 12px; font-weight: 700; }
     #${PANEL_ID}[data-multi-select="true"] .er-item[data-recent="true"] { cursor: default; opacity: .55; }
     #${PANEL_ID} .er-item img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
-    #${PANEL_ID}[data-compact="true"] .er-panel-body { grid-template-columns: minmax(0, 1fr) 58px; }
-    #${PANEL_ID}[data-compact="true"] .er-tab, #${PANEL_ID}[data-compact="true"] .er-collapsed-toggle { min-height: 54px; }
-    #${PANEL_ID}[data-compact="true"] .er-tab-image, #${PANEL_ID}[data-compact="true"] .er-tab-fallback { width: 48px; height: 48px; }
-    #${PANEL_ID}[data-compact="true"] .er-collapsed-icon { height: 38px; }
+    #${PANEL_ID}[data-compact="true"] .er-panel-body { grid-template-columns: minmax(0, 1fr) 50px; }
+    #${PANEL_ID}[data-compact="true"] .er-tab, #${PANEL_ID}[data-compact="true"] .er-collapsed-toggle { min-height: 48px; }
+    #${PANEL_ID}[data-compact="true"] .er-tab-image, #${PANEL_ID}[data-compact="true"] .er-tab-fallback { width: 42px; height: 42px; }
+    #${PANEL_ID}[data-compact="true"] .er-collapsed-icon { height: 34px; }
     .emorepo-ll-emoticon-preview { position: absolute; z-index: 10030; display: flex; align-items: center; justify-content: center; width: 220px; height: 220px; box-sizing: border-box; padding: 12px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: scale(.96); transition: opacity 120ms ease, transform 120ms ease; }
     .emorepo-ll-emoticon-preview[data-open="true"] { opacity: 1; transform: scale(1); }
     .emorepo-ll-emoticon-preview[data-placement="above"] { transform-origin: center bottom; }
@@ -115,8 +116,6 @@ function injectStyle() {
     .emorepo-ll-settings button { min-height: 32px; box-sizing: border-box; padding: 5px 13px; border: 1px solid var(--fill_standard_primary, var(--er-border)); border-radius: 6px; background: transparent; color: var(--text_primary, CanvasText); font: inherit; cursor: pointer; }
     .emorepo-ll-settings button:hover { background: var(--overlay_hover, color-mix(in srgb, currentColor 9%, transparent)); }
     .emorepo-ll-settings button:active { background: var(--overlay_pressed, color-mix(in srgb, currentColor 14%, transparent)); }
-    .emorepo-ll-settings .er-save { min-width: 88px; border-color: var(--brand_standard, #0099ff); background: var(--brand_standard, #0099ff); color: var(--on_brand_primary, #fff); }
-    .emorepo-ll-settings .er-save:hover { filter: brightness(1.06); }
     .emorepo-ll-settings .er-switch { position: relative; width: 34px; height: 20px; flex: 0 0 auto; }
     .emorepo-ll-settings .er-switch input { position: absolute; opacity: 0; pointer-events: none; }
     .emorepo-ll-settings .er-switch-track { position: absolute; inset: 0; border-radius: 12px; background: var(--fill_standard_primary, #8b8f96); transition: background .18s ease; cursor: pointer; }
@@ -150,7 +149,18 @@ function injectStyle() {
     #${PANEL_ID} .er-dialog { width: min(340px, 100%); box-sizing: border-box; padding: 15px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 11px; background: var(--background-color-cb, var(--bg_top_standard, #fff)); box-shadow: 0 16px 42px rgb(0 0 0 / 30%); }
     #${PANEL_ID} .er-dialog-title { font-size: 15px; font-weight: 650; }
     #${PANEL_ID} .er-dialog-message { margin-top: 9px; color: var(--text_secondary, currentColor); font-size: 12px; line-height: 18px; white-space: pre-wrap; }
-    #${PANEL_ID} .er-dialog input, #${PANEL_ID} .er-dialog select { width: 100%; height: 32px; box-sizing: border-box; margin-top: 12px; padding: 5px 8px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 6px; outline: none; background: var(--background-color-cb, var(--bg_top_standard, #fff)); color: inherit; font: inherit; }
+    #${PANEL_ID} .er-dialog input { width: 100%; height: 32px; box-sizing: border-box; margin-top: 12px; padding: 5px 8px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 6px; outline: none; background: var(--background-color-cb, var(--bg_top_standard, #fff)); color: inherit; font: inherit; }
+    #${PANEL_ID} .er-choice-select { position: relative; margin-top: 12px; }
+    #${PANEL_ID} .er-choice-trigger { width: 100%; min-height: 42px; display: grid; grid-template-columns: 32px minmax(0, 1fr) 14px; align-items: center; gap: 8px; box-sizing: border-box; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 7px; padding: 4px 8px 4px 5px; background: var(--background-color-cb, var(--bg_top_standard, #fff)); color: inherit; cursor: pointer; text-align: left; }
+    #${PANEL_ID} .er-choice-trigger::after { content: "⌄"; color: var(--text_secondary, currentColor); text-align: center; }
+    #${PANEL_ID} .er-choice-select[data-open="true"] .er-choice-trigger::after { content: "⌃"; }
+    #${PANEL_ID} .er-choice-menu { position: absolute; z-index: 4; top: calc(100% + 4px); right: 0; left: 0; max-height: 190px; display: none; gap: 2px; overflow-x: hidden; overflow-y: auto; box-sizing: border-box; padding: 4px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 8px; background: var(--background-color-cb, var(--bg_top_standard, #fff)); box-shadow: 0 10px 28px rgb(0 0 0 / 24%); }
+    #${PANEL_ID} .er-choice-select[data-open="true"] .er-choice-menu { display: grid; }
+    #${PANEL_ID} .er-choice-option { min-height: 42px; display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 8px; border: 0; border-radius: 6px; padding: 4px; background: transparent; color: inherit; cursor: pointer; text-align: left; }
+    #${PANEL_ID} .er-choice-option:hover, #${PANEL_ID} .er-choice-option[data-selected="true"] { background: var(--overlay_hover, color-mix(in srgb, currentColor 10%, transparent)); }
+    #${PANEL_ID} .er-choice-preview, #${PANEL_ID} .er-choice-fallback { width: 32px; height: 32px; display: block; border-radius: 6px; background: rgb(0 0 0 / 8%); object-fit: cover; pointer-events: none; }
+    #${PANEL_ID} .er-choice-fallback { display: grid; place-items: center; font-size: 16px; }
+    #${PANEL_ID} .er-choice-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #${PANEL_ID} .er-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
     #${PANEL_ID} .er-dialog-actions button { min-width: 64px; height: 30px; border: 0; border-radius: 6px; background: color-mix(in srgb, currentColor 9%, transparent); color: inherit; cursor: pointer; }
     #${PANEL_ID} .er-dialog-actions .er-dialog-confirm { background: var(--brand_standard, #0099ff); color: var(--on_brand_primary, #fff); }
@@ -685,7 +695,7 @@ function renderMoveContextMenu() {
   title.textContent = "移动到";
   menu.appendChild(title);
   snapshot.packs.filter((pack) => pack.name !== contextTarget.package).forEach((pack) => {
-    menu.appendChild(contextButton(`${pack.collapsed ? "[低频] " : ""}${pack.name}`, "move-target", { value: pack.name }));
+    menu.appendChild(contextButton(`${pack.collapsed ? "[折叠] " : ""}${pack.name}`, "move-target", { value: pack.name }));
   });
   const separator = document.createElement("div");
   separator.className = "er-context-separator";
@@ -729,6 +739,29 @@ function showToast(message, kind = "success") {
   toastTimer = setTimeout(() => { toast.dataset.open = "false"; }, 1800);
 }
 
+function createChoicePreview(choice) {
+  if (choice.icon) {
+    const image = document.createElement("img");
+    image.className = "er-choice-preview";
+    image.loading = "lazy";
+    image.src = toLocalUrl(choice.icon);
+    image.alt = "";
+    return image;
+  }
+  const fallback = document.createElement("span");
+  fallback.className = "er-choice-fallback";
+  fallback.textContent = "☺";
+  return fallback;
+}
+
+function renderChoiceContent(element, choice) {
+  element.textContent = "";
+  const label = document.createElement("span");
+  label.className = "er-choice-label";
+  label.textContent = choice.label;
+  element.append(createChoicePreview(choice), label);
+}
+
 function showPanelDialog({ title, message = "", inputValue = null, choices = null, confirmLabel = "确定", danger = false, onConfirm }) {
   const layer = panel.querySelector(".er-dialog-layer");
   layer.textContent = "";
@@ -752,16 +785,63 @@ function showPanelDialog({ title, message = "", inputValue = null, choices = nul
     input.spellcheck = false;
     dialog.appendChild(input);
   }
-  let select = null;
+  let choiceControl = null;
+  let choiceValue = "";
   if (Array.isArray(choices)) {
-    select = document.createElement("select");
+    const selectedChoice = choices[0] || null;
+    choiceValue = selectedChoice?.value || "";
+    choiceControl = document.createElement("div");
+    choiceControl.className = "er-choice-select";
+    choiceControl.dataset.open = "false";
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "er-choice-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    if (selectedChoice) renderChoiceContent(trigger, selectedChoice);
+    const menu = document.createElement("div");
+    menu.className = "er-choice-menu";
+    menu.setAttribute("role", "listbox");
     choices.forEach((choice) => {
-      const option = document.createElement("option");
-      option.value = choice.value;
-      option.textContent = choice.label;
-      select.appendChild(option);
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "er-choice-option";
+      option.dataset.value = choice.value;
+      option.dataset.selected = String(choice.value === choiceValue);
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(choice.value === choiceValue));
+      renderChoiceContent(option, choice);
+      option.addEventListener("click", (event) => {
+        event.stopPropagation();
+        choiceValue = choice.value;
+        renderChoiceContent(trigger, choice);
+        menu.querySelectorAll(".er-choice-option").forEach((candidate) => {
+          const selected = candidate.dataset.value === choiceValue;
+          candidate.dataset.selected = String(selected);
+          candidate.setAttribute("aria-selected", String(selected));
+        });
+        choiceControl.dataset.open = "false";
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.focus();
+      });
+      menu.appendChild(option);
     });
-    dialog.appendChild(select);
+    trigger.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const open = choiceControl.dataset.open !== "true";
+      choiceControl.dataset.open = String(open);
+      trigger.setAttribute("aria-expanded", String(open));
+    });
+    trigger.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        choiceControl.dataset.open = "false";
+        trigger.setAttribute("aria-expanded", "false");
+      }
+    });
+    choiceControl.append(trigger, menu);
+    dialog.appendChild(choiceControl);
   }
   const status = document.createElement("div");
   status.className = "er-dialog-message";
@@ -777,7 +857,7 @@ function showPanelDialog({ title, message = "", inputValue = null, choices = nul
     cancel.disabled = true;
     status.textContent = "正在处理…";
     try {
-      await onConfirm(select ? select.value : (input?.value?.trim?.() ?? ""));
+      await onConfirm(choiceControl ? choiceValue : (input?.value?.trim?.() ?? ""));
       close();
     } catch (error) {
       status.textContent = error?.message || String(error);
@@ -789,12 +869,18 @@ function showPanelDialog({ title, message = "", inputValue = null, choices = nul
     if (event.key === "Enter") confirm.click();
     if (event.key === "Escape") close();
   });
+  dialog.addEventListener("click", (event) => {
+    if (choiceControl && !choiceControl.contains(event.target)) {
+      choiceControl.dataset.open = "false";
+      choiceControl.querySelector(".er-choice-trigger")?.setAttribute("aria-expanded", "false");
+    }
+  });
   actions.append(cancel, confirm);
   dialog.append(status, actions);
   layer.appendChild(dialog);
   layer.dataset.open = "true";
   setTimeout(() => {
-    (input || select)?.focus();
+    (input || choiceControl?.querySelector(".er-choice-trigger"))?.focus();
     input?.select();
   });
 }
@@ -868,7 +954,8 @@ function showBatchMoveDialog(event) {
     message: "可以跨表情包选择；已经位于目标表情包中的项目会跳过。",
     choices: snapshot.packs.map((pack) => ({
       value: pack.name,
-      label: `${pack.collapsed ? "[低频] " : ""}${pack.name}`,
+      label: `${pack.collapsed ? "[折叠] " : ""}${pack.name}`,
+      icon: pack.icon,
     })),
     confirmLabel: "移动",
     onConfirm: async (targetPackage) => {
@@ -1348,7 +1435,7 @@ async function onSettingWindowCreated(view) {
           </div>
         </setting-panel>
       </setting-section>
-      <div class="er-settings-footer"><button class="er-save" type="button">保存设置</button><div class="er-message" role="status" aria-live="polite"></div></div>
+      <div class="er-settings-footer"><div class="er-message" role="status" aria-live="polite">修改后自动保存。</div></div>
     </div>
   `;
   const pathInput = view.querySelector(".er-repository");
@@ -1362,6 +1449,9 @@ async function onSettingWindowCreated(view) {
   const message = view.querySelector(".er-message");
   const gitFields = view.querySelector(".er-git-fields");
   const gitFieldInputs = Array.from(gitFields.querySelectorAll("input"));
+  let autoSaveTimer = null;
+  let saveRevision = 0;
+  let saveChain = Promise.resolve();
   const updateGitFields = () => {
     const disabled = !gitEnabledInput.checked;
     gitFields.dataset.disabled = String(disabled);
@@ -1387,30 +1477,68 @@ async function onSettingWindowCreated(view) {
   } catch (error) {
     setMessage(error?.message || String(error), "error");
   }
-  gitEnabledInput.addEventListener("change", updateGitFields);
+  const numericInputs = [recentInput, columnsInput, gitIntervalInput, recentDelayInput];
+  const collectConfig = () => ({
+    repositoryPath: pathInput.value,
+    deviceId: deviceInput.value,
+    recentLimit: Number(recentInput.value),
+    columns: Number(columnsInput.value),
+    gitSyncEnabled: gitEnabledInput.checked,
+    gitSyncIntervalMinutes: Number(gitIntervalInput.value),
+    recentSyncDelayMinutes: Number(recentDelayInput.value),
+    commitMessage: commitMessageInput.value,
+  });
+  const saveNow = async (revision = ++saveRevision) => {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    const invalidNumber = numericInputs.find((input) => !input.disabled && (input.value === "" || !input.checkValidity() || !Number.isSafeInteger(Number(input.value))));
+    if (invalidNumber) {
+      setMessage("请输入范围内的整数后再自动保存。", "error");
+      return null;
+    }
+    if (!commitMessageInput.disabled && !commitMessageInput.value.trim()) {
+      setMessage("Git 提交信息不能为空。", "error");
+      return null;
+    }
+    const payload = collectConfig();
+    if (gitIntervalInput.disabled && (gitIntervalInput.value === "" || !gitIntervalInput.checkValidity())) delete payload.gitSyncIntervalMinutes;
+    if (recentDelayInput.disabled && (recentDelayInput.value === "" || !recentDelayInput.checkValidity())) delete payload.recentSyncDelayMinutes;
+    if (commitMessageInput.disabled && !commitMessageInput.value.trim()) delete payload.commitMessage;
+    setMessage("正在自动保存…");
+    const operation = saveChain.then(() => window.emoRepoLL.updateConfig(payload));
+    saveChain = operation.catch(() => {});
+    try {
+      const saved = await operation;
+      if (revision === saveRevision) {
+        fill(saved);
+        setMessage("已自动保存。重新打开表情面板后生效。", "success");
+      }
+      return saved;
+    } catch (error) {
+      if (revision === saveRevision) setMessage(error?.message || String(error), "error");
+      return null;
+    }
+  };
+  const scheduleAutoSave = (delay = 450) => {
+    clearTimeout(autoSaveTimer);
+    const revision = ++saveRevision;
+    autoSaveTimer = setTimeout(() => saveNow(revision), delay);
+  };
+  gitEnabledInput.addEventListener("change", () => {
+    updateGitFields();
+    saveNow(++saveRevision);
+  });
+  [deviceInput, recentInput, columnsInput, gitIntervalInput, recentDelayInput, commitMessageInput].forEach((input) => {
+    input.addEventListener("input", () => scheduleAutoSave());
+    input.addEventListener("change", () => saveNow(++saveRevision));
+  });
   view.querySelector(".er-select").addEventListener("click", async () => {
     try {
       const result = await window.emoRepoLL.selectRepository();
-      if (!result.canceled) pathInput.value = result.path;
-    } catch (error) {
-      setMessage(error?.message || String(error), "error");
-    }
-  });
-  view.querySelector(".er-save").addEventListener("click", async () => {
-    setMessage("正在保存…");
-    try {
-      const saved = await window.emoRepoLL.updateConfig({
-        repositoryPath: pathInput.value,
-        deviceId: deviceInput.value,
-        recentLimit: Number(recentInput.value),
-        columns: Number(columnsInput.value),
-        gitSyncEnabled: gitEnabledInput.checked,
-        gitSyncIntervalMinutes: Number(gitIntervalInput.value),
-        recentSyncDelayMinutes: Number(recentDelayInput.value),
-        commitMessage: commitMessageInput.value,
-      });
-      fill(saved);
-      setMessage("已保存。重新打开表情面板后生效。", "success");
+      if (!result.canceled) {
+        pathInput.value = result.path;
+        await saveNow(++saveRevision);
+      }
     } catch (error) {
       setMessage(error?.message || String(error), "error");
     }
@@ -1587,7 +1715,7 @@ async function showImportPicker(sourcePath) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "er-picker-item";
-      button.textContent = `${pack.collapsed ? "[低频] " : ""}${pack.name}（${pack.items.length}）`;
+      button.textContent = `${pack.collapsed ? "[折叠] " : ""}${pack.name}（${pack.items.length}）`;
       button.addEventListener("click", async () => {
         picker.querySelectorAll("button").forEach((candidate) => (candidate.disabled = true));
         status.textContent = `正在添加到 ${pack.name}…`;
