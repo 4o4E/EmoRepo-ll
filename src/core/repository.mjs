@@ -426,6 +426,25 @@ export function setPackCollapsed(repositoryPath, packageName, collapsed) {
   return { success: true, package: safeName, collapsed: collapsed === true };
 }
 
+export function reorderEmoticons(repositoryPath, packageName, md5Order) {
+  const root = resolve(repositoryPath);
+  const snapshot = loadRepositorySnapshot(root);
+  const safeName = requireSafePackName(packageName, "pack name");
+  const pack = snapshot.packs.find((candidate) => candidate.name === safeName);
+  if (!pack) protocolFail(`emoticon pack does not exist: ${safeName}`);
+  const records = parseIndexJsonl(readUtf8(pack.indexPath));
+  if (!Array.isArray(md5Order)) protocolFail("reorder list must be an array");
+  const uniqueOrder = new Set(md5Order);
+  const currentMd5s = new Set(records.map((record) => record.md5));
+  const exactOrder = md5Order.length === records.length
+    && uniqueOrder.size === md5Order.length
+    && md5Order.every((md5) => typeof md5 === "string" && currentMd5s.has(md5));
+  if (!exactOrder) protocolFail("reorder list must contain every emoticon exactly once");
+  const byMd5 = new Map(records.map((record) => [record.md5, record]));
+  writePackRecords(pack.path, md5Order.map((md5) => byMd5.get(md5)));
+  return { success: true, package: pack.name, md5Order: [...md5Order] };
+}
+
 export function createPack(repositoryPath, packageName) {
   const root = resolve(repositoryPath);
   loadRepositorySnapshot(root);

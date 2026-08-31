@@ -12,6 +12,7 @@ import {
   moveEmoticon,
   recordRecentUse,
   renamePack,
+  reorderEmoticons,
   setPackCollapsed,
   setPackIcon,
 } from "../src/core/repository.mjs";
@@ -143,6 +144,55 @@ test("manages emoticons while preserving index and current-device recent semanti
     deleteEmoticon(root, "target", "a.png", "desktop");
     assert.equal(existsSync(join(root, "target", "a.png")), false);
     assert.equal(readFileSync(join(root, "recent", "desktop.csv"), "utf8"), "package,name,time\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reorders complete JSONL records by md5 without changing record fields", () => {
+  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  try {
+    writeFileSync(join(root, "index.jsonl"), '{"name":"pack"}\n', "utf8");
+    const first = '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":9223372036854775807,"icon":true}';
+    const second = '{"name":"b.gif","md5":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ext":"gif","time":9}';
+    const third = '{"name":"c.webp","md5":"cccccccccccccccccccccccccccccccc","ext":"webp","time":8}';
+    createPack(root, "pack", `${first}\n${second}\n${third}\n`, ["a.png", "b.gif", "c.webp"]);
+
+    const result = reorderEmoticons(root, "pack", [
+      "cccccccccccccccccccccccccccccccc",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ]);
+
+    assert.deepEqual(result.md5Order, [
+      "cccccccccccccccccccccccccccccccc",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ]);
+    assert.equal(readFileSync(join(root, "pack", "index.jsonl"), "utf8"), `${third}\n${first}\n${second}\n`);
+
+    const stableIndex = readFileSync(join(root, "pack", "index.jsonl"), "utf8");
+    assert.throws(
+      () => reorderEmoticons(root, "pack", ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]),
+      /must contain every emoticon exactly once/u,
+    );
+    assert.throws(
+      () => reorderEmoticons(root, "pack", [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "cccccccccccccccccccccccccccccccc",
+      ]),
+      /must contain every emoticon exactly once/u,
+    );
+    assert.throws(
+      () => reorderEmoticons(root, "pack", [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "dddddddddddddddddddddddddddddddd",
+      ]),
+      /must contain every emoticon exactly once/u,
+    );
+    assert.equal(readFileSync(join(root, "pack", "index.jsonl"), "utf8"), stableIndex);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

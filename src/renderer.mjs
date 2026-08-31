@@ -32,6 +32,13 @@ let toastTimer = null;
 let collapsedExpanded = false;
 let multiSelectMode = false;
 const selectedItems = new Map();
+const editOriginalOrders = new Map();
+const editDraftOrders = new Map();
+let dragState = null;
+let suppressItemClick = false;
+let editSaveInFlight = false;
+const pendingReorderPackages = new Set();
+let transparentDragImage = null;
 
 function log(type, payload = {}) {
   console.log(`[EmoRepo-ll][${type}]`, payload);
@@ -55,10 +62,11 @@ function injectStyle() {
     #${PANEL_ID} .er-heading { min-width: 0; flex: 1 1 auto; }
     #${PANEL_ID} .er-title { overflow: hidden; font-size: 15px; font-weight: 650; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
     #${PANEL_ID} .er-pack-title { overflow: hidden; color: var(--text_secondary, color-mix(in srgb, currentColor 65%, transparent)); font-size: 11px; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
-    #${PANEL_ID} .er-sync, #${PANEL_ID} .er-multi-select, #${PANEL_ID} .er-batch-move, #${PANEL_ID} .er-batch-delete { height: 28px; min-width: 28px; flex: 0 0 auto; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 8px; padding: 0 8px; background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; cursor: pointer; }
-    #${PANEL_ID} .er-sync:hover, #${PANEL_ID} .er-multi-select:hover, #${PANEL_ID} .er-batch-move:hover:not(:disabled), #${PANEL_ID} .er-batch-delete:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
+    #${PANEL_ID} .er-sync, #${PANEL_ID} .er-multi-select, #${PANEL_ID} .er-edit-complete, #${PANEL_ID} .er-batch-move, #${PANEL_ID} .er-batch-delete { height: 28px; min-width: 28px; flex: 0 0 auto; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 8px; padding: 0 8px; background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; cursor: pointer; }
+    #${PANEL_ID} .er-sync:hover, #${PANEL_ID} .er-multi-select:hover, #${PANEL_ID} .er-edit-complete:hover:not(:disabled), #${PANEL_ID} .er-batch-move:hover:not(:disabled), #${PANEL_ID} .er-batch-delete:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
+    #${PANEL_ID} .er-edit-complete { color: var(--brand_standard, #0099ff); }
     #${PANEL_ID} .er-batch-delete { color: var(--error_standard, #ff5c5c); }
-    #${PANEL_ID} .er-batch-move:disabled, #${PANEL_ID} .er-batch-delete:disabled { cursor: default; opacity: .45; }
+    #${PANEL_ID} .er-edit-complete:disabled, #${PANEL_ID} .er-batch-move:disabled, #${PANEL_ID} .er-batch-delete:disabled { cursor: default; opacity: .45; }
     #${PANEL_ID} .er-edit-count { flex: 0 0 auto; color: var(--text_secondary, currentColor); font-size: 11px; white-space: nowrap; }
     #${PANEL_ID} [hidden] { display: none !important; }
     #${PANEL_ID}[data-multi-select="true"] .er-sync { display: none; }
@@ -87,8 +95,12 @@ function injectStyle() {
     #${PANEL_ID} .er-item:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
     #${PANEL_ID} .er-item[data-selected="true"] { background: color-mix(in srgb, var(--brand_standard, #0099ff) 20%, transparent); box-shadow: inset 0 0 0 2px var(--brand_standard, #0099ff); }
     #${PANEL_ID} .er-item[data-selected="true"]::after { content: "✓"; position: absolute; top: 5px; right: 5px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--brand_standard, #0099ff); color: #fff; font-size: 12px; font-weight: 700; }
+    #${PANEL_ID} .er-item[data-dragging="true"] { opacity: .35; }
+    #${PANEL_ID} .er-item[data-drop-position]::before { content: ""; position: absolute; z-index: 3; top: 6px; bottom: 6px; width: 3px; border-radius: 3px; background: var(--brand_standard, #0099ff); box-shadow: 0 0 0 1px color-mix(in srgb, var(--background-color-cb, #fff) 72%, transparent); }
+    #${PANEL_ID} .er-item[data-drop-position="before"]::before { left: -3px; }
+    #${PANEL_ID} .er-item[data-drop-position="after"]::before { right: -3px; }
     #${PANEL_ID}[data-multi-select="true"] .er-item[data-recent="true"] { cursor: default; opacity: .55; }
-    #${PANEL_ID} .er-item img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    #${PANEL_ID} .er-item img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-drag: none; }
     #${PANEL_ID}[data-compact="true"] .er-panel-body { grid-template-columns: minmax(0, 1fr) 50px; }
     #${PANEL_ID}[data-compact="true"] .er-tab, #${PANEL_ID}[data-compact="true"] .er-collapsed-toggle { min-height: 48px; }
     #${PANEL_ID}[data-compact="true"] .er-tab-image, #${PANEL_ID}[data-compact="true"] .er-tab-fallback { width: 42px; height: 42px; }
@@ -253,6 +265,7 @@ function createPanel() {
       <span class="er-edit-count" hidden>已选 0</span>
       <button class="er-batch-move" type="button" hidden disabled>移动</button>
       <button class="er-batch-delete" type="button" hidden disabled>删除</button>
+      <button class="er-edit-complete" type="button" hidden>完成</button>
       <button class="er-multi-select" type="button">多选</button>
     </header>
     <div class="er-panel-body">
@@ -267,10 +280,15 @@ function createPanel() {
   panel.querySelector(".er-multi-select").addEventListener("click", toggleMultiSelectMode);
   panel.querySelector(".er-batch-move").addEventListener("click", showBatchMoveDialog);
   panel.querySelector(".er-batch-delete").addEventListener("click", confirmBatchDelete);
+  panel.querySelector(".er-edit-complete").addEventListener("click", completeEditSession);
   panel.addEventListener("click", handlePanelClick);
   panel.addEventListener("contextmenu", handlePanelContextMenu);
   panel.addEventListener("mouseover", handleEmoticonMouseOver);
   panel.addEventListener("mouseout", handleEmoticonMouseOut);
+  panel.addEventListener("dragstart", handleItemDragStart);
+  panel.addEventListener("dragover", handleItemDragOver);
+  panel.addEventListener("drop", handleItemDrop);
+  panel.addEventListener("dragend", handleItemDragEnd);
   panel.querySelector(".er-context-menu").addEventListener("click", handleContextMenuClick);
   panel.querySelector(".er-content").addEventListener("scroll", handlePanelScroll, { passive: true });
   host.appendChild(panel);
@@ -387,6 +405,11 @@ function closePanel() {
   collapsedExpanded = false;
   multiSelectMode = false;
   selectedItems.clear();
+  editOriginalOrders.clear();
+  editDraftOrders.clear();
+  editSaveInFlight = false;
+  pendingReorderPackages.clear();
+  clearItemDragState();
   updateMultiSelectUi();
 }
 
@@ -455,12 +478,14 @@ function getRecentGroup() {
 }
 
 function packToGroup(pack) {
+  const draftOrder = editDraftOrders.get(pack.name);
+  const itemsByMd5 = draftOrder ? new Map(pack.items.map((item) => [item.md5, item])) : null;
   return {
     id: pack.name,
     name: pack.name,
     railName: pack.name,
     icon: pack.icon,
-    items: pack.items,
+    items: draftOrder ? draftOrder.map((md5) => itemsByMd5.get(md5)).filter(Boolean) : pack.items,
     recent: false,
     collapsed: pack.collapsed === true,
   };
@@ -616,6 +641,7 @@ function createItem(item, packageName, recent = false) {
   button.dataset.md5 = item.md5;
   button.dataset.recent = String(recent);
   button.dataset.selected = String(!recent && selectedItems.has(getSelectionKey(packageName, item.name)));
+  button.draggable = multiSelectMode && !recent;
   const image = document.createElement("img");
   image.loading = "lazy";
   image.src = toLocalUrl(item.path);
@@ -889,6 +915,55 @@ function getSelectionKey(packageName, name) {
   return `${packageName}\u0000${name}`;
 }
 
+function clearDropIndicators() {
+  panel?.querySelectorAll?.('.er-item[data-drop-position]')?.forEach?.((item) => delete item.dataset.dropPosition);
+}
+
+function clearItemDragState() {
+  clearDropIndicators();
+  panel?.querySelectorAll?.('.er-item[data-dragging="true"]')?.forEach?.((item) => delete item.dataset.dragging);
+  transparentDragImage?.remove?.();
+  transparentDragImage = null;
+  dragState = null;
+  suppressItemClick = false;
+}
+
+function getTransparentDragImage() {
+  if (transparentDragImage?.isConnected) return transparentDragImage;
+  transparentDragImage = document.createElement("canvas");
+  transparentDragImage.width = 1;
+  transparentDragImage.height = 1;
+  transparentDragImage.setAttribute("aria-hidden", "true");
+  Object.assign(transparentDragImage.style, {
+    position: "fixed",
+    top: "-2px",
+    left: "-2px",
+    width: "1px",
+    height: "1px",
+    opacity: "0",
+    pointerEvents: "none",
+  });
+  document.body.appendChild(transparentDragImage);
+  return transparentDragImage;
+}
+
+function updateActivePackTitle() {
+  if (!panel?.isConnected) return;
+  const folder = Array.from(panel.querySelectorAll(".er-folder")).find((candidate) => candidate.dataset.pack === activePackName);
+  const name = folder?.querySelector(".er-folder-title > span")?.textContent || "本地表情";
+  panel.querySelector(".er-pack-title").textContent = multiSelectMode && activePackName !== "__recent__"
+    ? `同包拖动排序 · ${name}`
+    : name;
+}
+
+function ordersEqual(left, right) {
+  return left?.length === right?.length && left.every((md5, index) => md5 === right[index]);
+}
+
+function hasEditDraft() {
+  return editDraftOrders.size > 0;
+}
+
 function updateMultiSelectUi() {
   if (!panel?.isConnected) return;
   const validKeys = new Set((snapshot?.packs || []).flatMap((pack) =>
@@ -901,29 +976,77 @@ function updateMultiSelectUi() {
   const countElement = panel.querySelector(".er-edit-count");
   const moveButton = panel.querySelector(".er-batch-move");
   const deleteButton = panel.querySelector(".er-batch-delete");
+  const completeButton = panel.querySelector(".er-edit-complete");
   const toggleButton = panel.querySelector(".er-multi-select");
+  const draftChanged = hasEditDraft();
   if (countElement) {
     countElement.hidden = !multiSelectMode;
-    countElement.textContent = `已选 ${count}`;
+    countElement.textContent = `已选 ${count}${draftChanged ? ` · 已改 ${editDraftOrders.size} 包` : ""}`;
   }
   if (moveButton) {
     moveButton.hidden = !multiSelectMode;
-    moveButton.disabled = count === 0;
+    moveButton.disabled = count === 0 || draftChanged || editSaveInFlight;
+    moveButton.title = draftChanged ? "请先完成或取消排序" : "移动所选表情";
   }
   if (deleteButton) {
     deleteButton.hidden = !multiSelectMode;
-    deleteButton.disabled = count === 0;
+    deleteButton.disabled = count === 0 || draftChanged || editSaveInFlight;
+    deleteButton.title = draftChanged ? "请先完成或取消排序" : "删除所选表情";
   }
-  if (toggleButton) toggleButton.textContent = multiSelectMode ? "取消" : "多选";
+  if (completeButton) {
+    completeButton.hidden = !multiSelectMode;
+    completeButton.disabled = editSaveInFlight;
+    completeButton.textContent = editSaveInFlight ? "保存中" : "完成";
+  }
+  if (toggleButton) {
+    toggleButton.textContent = multiSelectMode ? "取消" : "多选";
+    toggleButton.disabled = editSaveInFlight;
+  }
   panel.querySelectorAll(".er-item").forEach((item) => {
     const selectable = item.dataset.recent !== "true";
     item.dataset.selected = String(selectable && selectedItems.has(getSelectionKey(item.dataset.package, item.dataset.name)));
+    item.draggable = multiSelectMode && selectable && !editSaveInFlight;
+    item.title = multiSelectMode && selectable ? `拖动调整同一表情包内顺序；点击选择：${item.dataset.name}` : item.dataset.name;
   });
+  updateActivePackTitle();
+}
+
+function clearEditSessionState() {
+  multiSelectMode = false;
+  selectedItems.clear();
+  editOriginalOrders.clear();
+  editDraftOrders.clear();
+  editSaveInFlight = false;
+  pendingReorderPackages.clear();
+  clearItemDragState();
 }
 
 function exitMultiSelectMode() {
-  multiSelectMode = false;
+  clearEditSessionState();
+  updateMultiSelectUi();
+}
+
+function cancelEditSession(event, { restore = true } = {}) {
+  event?.stopPropagation?.();
+  if (editSaveInFlight) return;
+  const content = panel?.querySelector?.(".er-content");
+  const previousScrollTop = content?.scrollTop || 0;
+  const hadDraft = hasEditDraft();
+  clearEditSessionState();
+  if (restore && hadDraft && snapshot && panel?.isConnected) {
+    renderPanel({ jumpToActive: false });
+    const restoredContent = panel.querySelector(".er-content");
+    restoredContent.scrollTop = Math.min(previousScrollTop, Math.max(restoredContent.scrollHeight - restoredContent.clientHeight, 0));
+    showToast("已取消排序修改");
+  } else updateMultiSelectUi();
+}
+
+function enterEditSession() {
+  multiSelectMode = true;
   selectedItems.clear();
+  editOriginalOrders.clear();
+  editDraftOrders.clear();
+  for (const pack of snapshot?.packs || []) editOriginalOrders.set(pack.name, pack.items.map((item) => item.md5));
   updateMultiSelectUi();
 }
 
@@ -931,9 +1054,8 @@ function toggleMultiSelectMode(event) {
   event?.stopPropagation?.();
   hideEmoticonPreview();
   closeContextMenu();
-  multiSelectMode = !multiSelectMode;
-  selectedItems.clear();
-  updateMultiSelectUi();
+  if (multiSelectMode) cancelEditSession(event);
+  else enterEditSession();
 }
 
 function toggleSelectedItem(item) {
@@ -945,8 +1067,140 @@ function toggleSelectedItem(item) {
   updateMultiSelectUi();
 }
 
+function handleItemDragStart(event) {
+  const item = event.target.closest?.(".er-item");
+  if (!item || !multiSelectMode || item.dataset.recent === "true" || editSaveInFlight) {
+    event.preventDefault();
+    return;
+  }
+  hideEmoticonPreview();
+  closeContextMenu();
+  clearDropIndicators();
+  suppressItemClick = true;
+  dragState = {
+    item,
+    package: item.dataset.package,
+  };
+  item.dataset.dragging = "true";
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", item.dataset.md5);
+    const image = item.querySelector("img");
+    const imageRect = image?.getBoundingClientRect?.();
+    if (image?.complete && image.naturalWidth > 0 && imageRect?.width > 0 && imageRect?.height > 0) {
+      event.dataTransfer.setDragImage(image, Math.round(imageRect.width / 2), Math.round(imageRect.height / 2));
+    } else {
+      event.dataTransfer.setDragImage(getTransparentDragImage(), 0, 0);
+    }
+  }
+}
+
+function autoScrollDuringDrag(event) {
+  const content = panel?.querySelector?.(".er-content");
+  if (!content) return;
+  const rect = content.getBoundingClientRect();
+  const edge = Math.min(44, rect.height / 4);
+  if (event.clientY < rect.top + edge) content.scrollTop -= 20;
+  else if (event.clientY > rect.bottom - edge) content.scrollTop += 20;
+}
+
+function handleItemDragOver(event) {
+  if (!dragState || editSaveInFlight) return;
+  autoScrollDuringDrag(event);
+  const target = event.target.closest?.(".er-item");
+  if (!target || target === dragState.item || target.dataset.recent === "true" || target.dataset.package !== dragState.package) {
+    clearDropIndicators();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+    return;
+  }
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  clearDropIndicators();
+  const rect = target.getBoundingClientRect();
+  target.dataset.dropPosition = event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+}
+
+function updateSnapshotItemOrder(packageName, md5Order) {
+  const pack = snapshot?.packs?.find?.((candidate) => candidate.name === packageName);
+  if (!pack) return;
+  const byMd5 = new Map(pack.items.map((item) => [item.md5, item]));
+  pack.items = md5Order.map((md5) => byMd5.get(md5)).filter(Boolean);
+}
+
+function handleItemDrop(event) {
+  if (!dragState || editSaveInFlight) return;
+  const target = event.target.closest?.(".er-item");
+  const position = target?.dataset?.dropPosition;
+  if (!target || target === dragState.item || target.dataset.package !== dragState.package || !position) return;
+  event.preventDefault();
+  const source = dragState.item;
+  const grid = source.closest(".er-grid");
+  if (!grid || target.closest(".er-grid") !== grid) return;
+  const previousOrder = Array.from(grid.querySelectorAll(".er-item")).map((item) => item.dataset.md5);
+  if (position === "after") target.after(source);
+  else target.before(source);
+  const md5Order = Array.from(grid.querySelectorAll(".er-item")).map((item) => item.dataset.md5);
+  clearDropIndicators();
+  if (ordersEqual(md5Order, previousOrder)) return;
+  const packageName = dragState.package;
+  const originalOrder = editOriginalOrders.get(packageName);
+  if (ordersEqual(md5Order, originalOrder)) editDraftOrders.delete(packageName);
+  else editDraftOrders.set(packageName, md5Order);
+  updateMultiSelectUi();
+  showToast(editDraftOrders.has(packageName) ? "顺序已调整，点击完成保存" : "已恢复这个表情包的原顺序");
+}
+
+function handleItemDragEnd() {
+  clearDropIndicators();
+  panel?.querySelectorAll?.('.er-item[data-dragging="true"]')?.forEach?.((item) => delete item.dataset.dragging);
+  transparentDragImage?.remove?.();
+  transparentDragImage = null;
+  dragState = null;
+  setTimeout(() => { suppressItemClick = false; });
+}
+
+async function completeEditSession(event) {
+  event?.stopPropagation?.();
+  if (!multiSelectMode || editSaveInFlight) return;
+  const changes = Array.from(editDraftOrders, ([packageName, md5Order]) => ({ package: packageName, md5Order: [...md5Order] }));
+  if (!changes.length) {
+    exitMultiSelectMode();
+    return;
+  }
+  editSaveInFlight = true;
+  pendingReorderPackages.clear();
+  changes.forEach((change) => pendingReorderPackages.add(change.package));
+  updateMultiSelectUi();
+  const savedPackages = [];
+  try {
+    for (const change of changes) {
+      await window.emoRepoLL.reorderEmoticons(change);
+      updateSnapshotItemOrder(change.package, change.md5Order);
+      editOriginalOrders.set(change.package, [...change.md5Order]);
+      editDraftOrders.delete(change.package);
+      savedPackages.push(change.package);
+    }
+    clearEditSessionState();
+    updateMultiSelectUi();
+    showToast(`已保存 ${savedPackages.length} 个表情包的顺序`);
+  } catch (error) {
+    const message = error?.message || String(error);
+    const savedPrefix = savedPackages.length ? `已保存 ${savedPackages.length} 个；` : "";
+    showToast(`${savedPrefix}剩余排序未保存，可重试：${message}`, "error");
+    log("emoticon.reorderFailed", { savedPackages, message: error?.message || String(error) });
+  } finally {
+    editSaveInFlight = false;
+    pendingReorderPackages.clear();
+    updateMultiSelectUi();
+  }
+}
+
 function showBatchMoveDialog(event) {
   event?.stopPropagation?.();
+  if (hasEditDraft()) {
+    showToast("请先完成或取消排序", "error");
+    return;
+  }
   const items = Array.from(selectedItems.values());
   if (!items.length) return;
   showPanelDialog({
@@ -970,6 +1224,10 @@ function showBatchMoveDialog(event) {
 
 function confirmBatchDelete(event) {
   event?.stopPropagation?.();
+  if (hasEditDraft()) {
+    showToast("请先完成或取消排序", "error");
+    return;
+  }
   const items = Array.from(selectedItems.values());
   if (!items.length) return;
   showPanelDialog({
@@ -1090,6 +1348,7 @@ async function handlePanelClick(event) {
   }
   const item = event.target.closest(".er-item");
   if (!item) return;
+  if (suppressItemClick) return;
   hideEmoticonPreview();
   if (multiSelectMode) {
     toggleSelectedItem(item);
@@ -1115,7 +1374,7 @@ function setActivePack(packName, { scrollRail = true } = {}) {
   panel.querySelectorAll(".er-tab").forEach((tab) => {
     tab.dataset.active = String(tab.dataset.pack === packName);
   });
-  panel.querySelector(".er-pack-title").textContent = folder.querySelector(".er-folder-title > span")?.textContent || "本地表情";
+  updateActivePackTitle();
   const railItem = Array.from(panel.querySelectorAll(".er-tab")).find((tab) => tab.dataset.pack === packName);
   if (scrollRail) railItem?.scrollIntoView?.({ block: "nearest" });
 }
@@ -1478,6 +1737,12 @@ async function onSettingWindowCreated(view) {
     setMessage(error?.message || String(error), "error");
   }
   const numericInputs = [recentInput, columnsInput, gitIntervalInput, recentDelayInput];
+  const isValidIntegerInput = (input) => {
+    const value = Number(input.value);
+    const minimum = input.min === "" ? Number.NEGATIVE_INFINITY : Number(input.min);
+    const maximum = input.max === "" ? Number.POSITIVE_INFINITY : Number(input.max);
+    return input.value !== "" && Number.isSafeInteger(value) && value >= minimum && value <= maximum;
+  };
   const collectConfig = () => ({
     repositoryPath: pathInput.value,
     deviceId: deviceInput.value,
@@ -1491,7 +1756,7 @@ async function onSettingWindowCreated(view) {
   const saveNow = async (revision = ++saveRevision) => {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = null;
-    const invalidNumber = numericInputs.find((input) => !input.disabled && (input.value === "" || !input.checkValidity() || !Number.isSafeInteger(Number(input.value))));
+    const invalidNumber = numericInputs.find((input) => !input.disabled && !isValidIntegerInput(input));
     if (invalidNumber) {
       setMessage("请输入范围内的整数后再自动保存。", "error");
       return null;
@@ -1501,8 +1766,8 @@ async function onSettingWindowCreated(view) {
       return null;
     }
     const payload = collectConfig();
-    if (gitIntervalInput.disabled && (gitIntervalInput.value === "" || !gitIntervalInput.checkValidity())) delete payload.gitSyncIntervalMinutes;
-    if (recentDelayInput.disabled && (recentDelayInput.value === "" || !recentDelayInput.checkValidity())) delete payload.recentSyncDelayMinutes;
+    if (gitIntervalInput.disabled && !isValidIntegerInput(gitIntervalInput)) delete payload.gitSyncIntervalMinutes;
+    if (recentDelayInput.disabled && !isValidIntegerInput(recentDelayInput)) delete payload.recentSyncDelayMinutes;
     if (commitMessageInput.disabled && !commitMessageInput.value.trim()) delete payload.commitMessage;
     setMessage("正在自动保存…");
     const operation = saveChain.then(() => window.emoRepoLL.updateConfig(payload));
@@ -1783,9 +2048,16 @@ window.emoRepoLL?.onConfigChanged?.((value) => {
   config = value;
   snapshot = null;
 });
-window.emoRepoLL?.onRepositoryChanged?.(() => {
+window.emoRepoLL?.onRepositoryChanged?.((value) => {
+  if (value?.reason === "reorder-emoticons" && editSaveInFlight && pendingReorderPackages.has(value?.result?.package)) return;
+  const discardedDraft = hasEditDraft();
+  if (multiSelectMode) clearEditSessionState();
   snapshot = null;
-  if (panel?.dataset.open === "true") refreshPanel();
+  if (panel?.dataset.open === "true") {
+    refreshPanel().then(() => {
+      if (discardedDraft) showToast("仓库已更新，未保存的排序已取消");
+    });
+  }
 });
 
 export { onSettingWindowCreated, onVueComponentMount };

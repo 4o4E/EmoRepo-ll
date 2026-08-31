@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld(
     createPackAndMove: (request) => ipcRenderer.invoke(`${CHANNEL}.createPackAndMove`, request),
     deleteEmoticon: (request) => ipcRenderer.invoke(`${CHANNEL}.deleteEmoticon`, request),
     moveEmoticon: (request) => ipcRenderer.invoke(`${CHANNEL}.moveEmoticon`, request),
+    reorderEmoticons: (request) => ipcRenderer.invoke(`${CHANNEL}.reorderEmoticons`, request),
     deleteEmoticonsBatch: (request) => ipcRenderer.invoke(`${CHANNEL}.deleteEmoticonsBatch`, request),
     moveEmoticonsBatch: (request) => ipcRenderer.invoke(`${CHANNEL}.moveEmoticonsBatch`, request),
     renamePack: (request) => ipcRenderer.invoke(`${CHANNEL}.renamePack`, request),

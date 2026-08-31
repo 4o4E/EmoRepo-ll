@@ -380,6 +380,15 @@ ipcMain.handle(`${CHANNEL}.moveEmoticon`, async (_event, request) => {
   );
 });
 
+ipcMain.handle(`${CHANNEL}.reorderEmoticons`, async (_event, request) => {
+  const { repository } = await coreReady;
+  if (!config.repositoryPath) throw new Error("repository path is not configured");
+  return repositoryMutationCompleted(
+    "reorder-emoticons",
+    repository.reorderEmoticons(config.repositoryPath, request?.package, request?.md5Order),
+  );
+});
+
 function normalizeBatchItems(items) {
   if (!Array.isArray(items) || items.length === 0) throw new Error("没有选择表情");
   if (items.length > 1000) throw new Error("单次批量操作最多支持 1000 个表情");
