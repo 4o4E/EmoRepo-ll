@@ -1,0 +1,22 @@
+{
+  "manifest_version": 4,
+  "type": "extension",
+  "name": "EmoRepo",
+  "slug": "emorepo_ll",
+  "description": "使用 EmoRepo Git 仓库的独立本地表情插件",
+  "version": "0.1.0",
+  "authors": [
+    {
+      "name": "404E"
+    }
+  ],
+  "platform": [
+    "win32",
+    "linux"
+  ],
+  "injects": {
+    "main": "./src/main.cjs",
+    "preload": "./src/preload.cjs",
+    "renderer": "./src/renderer.mjs"
+  }
+}

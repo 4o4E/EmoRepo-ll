@@ -1,0 +1,8 @@
+node_modules/
+coverage/
+dist/
+*.log
+
+# Local agent guidance and machine-specific development evidence
+AGENTS.md
+docs/development-log.md

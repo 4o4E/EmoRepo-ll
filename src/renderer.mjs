@@ -1,0 +1,1663 @@
+const TOOLBAR_ID = "emorepo-ll-toolbar-button";
+const PANEL_ID = "emorepo-ll-panel";
+const STYLE_ID = "emorepo-ll-style";
+const toolbarSelectors = [
+  "#func-bar-shortcuts-left",
+  ".chat-func-bar .func-bar:first-child",
+  ".chat-func-bar .func-bar-native:first-child",
+];
+const LOCAL_EMOTICON_ICON = `<svg viewBox="0 0 200 200" aria-hidden="true">
+  <path fill="currentColor" d="M185 190H15c-8.3 0-15-6.7-15-14.9V24.9C0 16.7 6.7 10 15 10h87.7c8.3 0 15 6.7 15 14.9v13.3c0 2.8 2.2 5 5 5H185c8.3 0 15 6.7 15 14.9v116.9c0 8.2-6.7 14.9-15 14.9ZM20 24.6c-2.6 0-4.7 2.1-4.7 4.7v141.5c0 2.6 2.1 4.7 4.7 4.7h160c2.6 0 4.7-2.1 4.7-4.7V60.6c0-2.6-2.1-4.7-4.7-4.7h-59.6c-7.8 0-15.1-6.3-15.1-14.1V29.3c0-2.6-2.1-4.7-4.7-4.7H20Z"/>
+  <path fill="currentColor" d="M51.3 134.5a69 69 0 0 0 97.5 0 7.35 7.35 0 0 0-10.4-10.4 54.2 54.2 0 0 1-76.6 0 7.35 7.35 0 0 0-10.5 10.4ZM65.3 95.8a11.5 11.5 0 1 0 0-23 11.5 11.5 0 0 0 0 23ZM134.6 95.8a11.5 11.5 0 1 0 0-23 11.5 11.5 0 0 0 0 23Z"/>
+</svg>`;
+const MESSAGE_MENU_LABELS = new Set(["复制", "转发", "收藏", "多选", "引用", "回复", "撤回", "删除", "+1"]);
+const CONTEXT_LIFETIME_MS = 2000;
+
+let config = null;
+let snapshot = null;
+let panel = null;
+let toolbarButton = null;
+let activePackName = "__recent__";
+let ensureScheduled = false;
+let activePackSyncTimer = null;
+let pendingImageContext = null;
+let pendingContextTimer = null;
+const menuImageContexts = new WeakMap();
+let panelResizeObserver = null;
+let emoticonPreview = null;
+let emoticonPreviewTimer = null;
+let contextTarget = null;
+let contextPoint = null;
+let toastTimer = null;
+let collapsedExpanded = false;
+let multiSelectMode = false;
+const selectedItems = new Map();
+
+function log(type, payload = {}) {
+  console.log(`[EmoRepo-ll][${type}]`, payload);
+}
+
+function injectStyle() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = `
+    #${TOOLBAR_ID} { display: flex; align-items: center; flex: 0 0 auto; }
+    #${TOOLBAR_ID} .er-toolbar-action { width: 32px; height: 32px; box-sizing: border-box; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--icon_primary, currentColor); cursor: pointer; outline: none; }
+    #${TOOLBAR_ID} .er-toolbar-action:hover { color: var(--brand_standard, currentColor); background: var(--overlay_hover, color-mix(in srgb, currentColor 9%, transparent)); }
+    #${TOOLBAR_ID} .er-toolbar-action:active { background: var(--overlay_pressed, color-mix(in srgb, currentColor 14%, transparent)); }
+    #${TOOLBAR_ID} .er-toolbar-action:focus-visible { box-shadow: 0 0 0 2px var(--brand_standard, #0099ff); }
+    #${TOOLBAR_ID} .er-toolbar-icon { width: 22px; height: 22px; display: block; }
+    #${TOOLBAR_ID} .er-toolbar-icon svg { width: 100%; height: 100%; display: block; }
+    #${PANEL_ID} { position: absolute; z-index: 10020; display: grid; grid-template-rows: 48px minmax(0, 1fr); box-sizing: border-box; overflow: hidden; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 18px 48px rgb(0 0 0 / 24%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: translateY(10px) scale(.97); transform-origin: left bottom; transition: opacity 150ms ease, transform 150ms ease; }
+    #${PANEL_ID}[data-open="true"] { opacity: 1; pointer-events: auto; transform: translateY(0) scale(1); }
+    #${PANEL_ID} .er-panel-header { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px 8px 14px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+    #${PANEL_ID} .er-heading { min-width: 0; flex: 1 1 auto; }
+    #${PANEL_ID} .er-title { overflow: hidden; font-size: 15px; font-weight: 650; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+    #${PANEL_ID} .er-pack-title { overflow: hidden; color: var(--text_secondary, color-mix(in srgb, currentColor 65%, transparent)); font-size: 11px; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
+    #${PANEL_ID} .er-sync, #${PANEL_ID} .er-multi-select, #${PANEL_ID} .er-batch-move, #${PANEL_ID} .er-batch-delete { height: 28px; min-width: 28px; flex: 0 0 auto; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 8px; padding: 0 8px; background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; cursor: pointer; }
+    #${PANEL_ID} .er-sync:hover, #${PANEL_ID} .er-multi-select:hover, #${PANEL_ID} .er-batch-move:hover:not(:disabled), #${PANEL_ID} .er-batch-delete:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
+    #${PANEL_ID} .er-batch-delete { color: var(--error_standard, #ff5c5c); }
+    #${PANEL_ID} .er-batch-move:disabled, #${PANEL_ID} .er-batch-delete:disabled { cursor: default; opacity: .45; }
+    #${PANEL_ID} .er-edit-count { flex: 0 0 auto; color: var(--text_secondary, currentColor); font-size: 11px; white-space: nowrap; }
+    #${PANEL_ID} [hidden] { display: none !important; }
+    #${PANEL_ID}[data-multi-select="true"] .er-sync { display: none; }
+    #${PANEL_ID} .er-panel-body { display: grid; grid-template-columns: minmax(0, 1fr) 66px; min-height: 0; }
+    #${PANEL_ID} .er-content { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; scroll-behavior: smooth; }
+    #${PANEL_ID} .er-sidebar { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); }
+    #${PANEL_ID} .er-rail-fixed:empty { display: none; }
+    #${PANEL_ID} .er-recent-slot { padding: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+    #${PANEL_ID} .er-collapsed-slot { padding: 0; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+    #${PANEL_ID} .er-tabs { min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 1px; padding: 0; overflow-x: hidden; overflow-y: auto; }
+    #${PANEL_ID} .er-tab, #${PANEL_ID} .er-collapsed-toggle { position: relative; width: 100%; min-height: 62px; flex: 0 0 auto; border: 0; border-radius: 8px; padding: 0; overflow: hidden; background: transparent; color: inherit; cursor: pointer; }
+    #${PANEL_ID} .er-tab:hover, #${PANEL_ID} .er-tab[data-active="true"], #${PANEL_ID} .er-collapsed-toggle:hover, #${PANEL_ID} .er-collapsed-toggle[data-expanded="true"] { background: color-mix(in srgb, currentColor 11%, transparent); }
+    #${PANEL_ID} .er-tab[data-active="true"]::before { content: ""; position: absolute; left: 0; top: 15px; width: 3px; height: 32px; border-radius: 9px; background: var(--brand_standard, #0099ff); }
+    #${PANEL_ID} .er-tab-image, #${PANEL_ID} .er-tab-fallback { width: 56px; height: 56px; margin: 3px auto; display: block; border-radius: 9px; background: rgb(0 0 0 / 8%); object-fit: cover; pointer-events: none; }
+    #${PANEL_ID} .er-tab-fallback { display: grid; place-items: center; font-size: 22px; }
+    #${PANEL_ID} .er-tab-label { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 0; background: rgb(0 0 0 / 58%); color: #fff; font-size: 11px; line-height: 16px; text-align: center; text-overflow: ellipsis; text-shadow: rgb(0 0 0 / 35%) 0 1px 1px; white-space: nowrap; }
+    #${PANEL_ID} .er-collapsed-icon { width: 100%; height: 44px; margin: 0; display: grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, currentColor 9%, transparent); font-size: 22px; line-height: 1; }
+    #${PANEL_ID} .er-collapsed-label { display: block; overflow: hidden; margin: 0; color: var(--text_secondary, currentColor); font-size: 11px; line-height: 16px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+    #${PANEL_ID} .er-status { padding: 14px; white-space: pre-wrap; overflow: auto; }
+    #${PANEL_ID} .er-folder { padding: 0 6px 8px; }
+    #${PANEL_ID} .er-folder-title { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 2px 5px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 86%, transparent); color: var(--text_primary, currentColor); font-size: 13px; font-weight: 650; backdrop-filter: blur(12px); }
+    #${PANEL_ID} .er-folder-count { color: var(--text_secondary, color-mix(in srgb, currentColor 60%, transparent)); font-size: 11px; font-weight: 400; }
+    #${PANEL_ID} .er-grid { display: grid; grid-template-columns: repeat(var(--emorepo-columns, 4), minmax(0, 1fr)); align-content: start; gap: 6px; }
+    #${PANEL_ID} .er-item { position: relative; min-width: 0; aspect-ratio: 1; border: 0; border-radius: 9px; background: transparent; cursor: pointer; padding: 4px; }
+    #${PANEL_ID} .er-item:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+    #${PANEL_ID} .er-item[data-selected="true"] { background: color-mix(in srgb, var(--brand_standard, #0099ff) 20%, transparent); box-shadow: inset 0 0 0 2px var(--brand_standard, #0099ff); }
+    #${PANEL_ID} .er-item[data-selected="true"]::after { content: "✓"; position: absolute; top: 5px; right: 5px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--brand_standard, #0099ff); color: #fff; font-size: 12px; font-weight: 700; }
+    #${PANEL_ID}[data-multi-select="true"] .er-item[data-recent="true"] { cursor: default; opacity: .55; }
+    #${PANEL_ID} .er-item img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    #${PANEL_ID}[data-compact="true"] .er-panel-body { grid-template-columns: minmax(0, 1fr) 58px; }
+    #${PANEL_ID}[data-compact="true"] .er-tab, #${PANEL_ID}[data-compact="true"] .er-collapsed-toggle { min-height: 54px; }
+    #${PANEL_ID}[data-compact="true"] .er-tab-image, #${PANEL_ID}[data-compact="true"] .er-tab-fallback { width: 48px; height: 48px; }
+    #${PANEL_ID}[data-compact="true"] .er-collapsed-icon { height: 38px; }
+    .emorepo-ll-emoticon-preview { position: absolute; z-index: 10030; display: flex; align-items: center; justify-content: center; width: 220px; height: 220px; box-sizing: border-box; padding: 12px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: scale(.96); transition: opacity 120ms ease, transform 120ms ease; }
+    .emorepo-ll-emoticon-preview[data-open="true"] { opacity: 1; transform: scale(1); }
+    .emorepo-ll-emoticon-preview[data-placement="above"] { transform-origin: center bottom; }
+    .emorepo-ll-emoticon-preview[data-placement="below"] { transform-origin: center top; }
+    .emorepo-ll-emoticon-preview img { display: block; max-width: 196px; max-height: 196px; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+    .emorepo-ll-settings { --er-control-bg: var(--bg_top_light, var(--fill_light_primary, Canvas)); --er-panel-bg: var(--fill_light_primary, var(--bg_bottom_standard, Canvas)); --er-border: var(--border_dark, color-mix(in srgb, currentColor 18%, transparent)); width: 100%; box-sizing: border-box; color: var(--text_primary, CanvasText); }
+    .emorepo-ll-settings setting-section { display: block; margin-bottom: 20px; }
+    .emorepo-ll-settings setting-panel { overflow: hidden; }
+    .emorepo-ll-settings .er-settings-list { padding: 0 16px; background: var(--er-panel-bg); border-radius: 8px; }
+    .emorepo-ll-settings .er-setting-row { min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 12px 0; box-sizing: border-box; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+    .emorepo-ll-settings .er-setting-row:last-child { border-bottom: 0; }
+    .emorepo-ll-settings .er-setting-row--path { align-items: flex-start; flex-direction: column; gap: 10px; }
+    .emorepo-ll-settings .er-setting-copy { min-width: 0; display: grid; gap: 3px; }
+    .emorepo-ll-settings .er-setting-title { color: var(--text_primary, CanvasText); font-size: 14px; line-height: 20px; }
+    .emorepo-ll-settings .er-setting-description { color: var(--text_secondary, color-mix(in srgb, currentColor 65%, transparent)); font-size: 12px; line-height: 18px; }
+    .emorepo-ll-settings .er-path-row { width: 100%; display: flex; gap: 8px; }
+    .emorepo-ll-settings input[type="text"], .emorepo-ll-settings input[type="number"] { width: min(260px, 42vw); min-width: 0; height: 32px; box-sizing: border-box; padding: 5px 9px; border: 1px solid var(--er-border); border-radius: 6px; outline: none; background: var(--er-control-bg); color: var(--text_primary, CanvasText); font: inherit; }
+    .emorepo-ll-settings .er-path-row input { width: auto; flex: 1; }
+    .emorepo-ll-settings input:focus { border-color: var(--brand_standard, #0099ff); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand_standard, #0099ff) 20%, transparent); }
+    .emorepo-ll-settings input:disabled { opacity: .45; cursor: not-allowed; }
+    .emorepo-ll-settings button { min-height: 32px; box-sizing: border-box; padding: 5px 13px; border: 1px solid var(--fill_standard_primary, var(--er-border)); border-radius: 6px; background: transparent; color: var(--text_primary, CanvasText); font: inherit; cursor: pointer; }
+    .emorepo-ll-settings button:hover { background: var(--overlay_hover, color-mix(in srgb, currentColor 9%, transparent)); }
+    .emorepo-ll-settings button:active { background: var(--overlay_pressed, color-mix(in srgb, currentColor 14%, transparent)); }
+    .emorepo-ll-settings .er-save { min-width: 88px; border-color: var(--brand_standard, #0099ff); background: var(--brand_standard, #0099ff); color: var(--on_brand_primary, #fff); }
+    .emorepo-ll-settings .er-save:hover { filter: brightness(1.06); }
+    .emorepo-ll-settings .er-switch { position: relative; width: 34px; height: 20px; flex: 0 0 auto; }
+    .emorepo-ll-settings .er-switch input { position: absolute; opacity: 0; pointer-events: none; }
+    .emorepo-ll-settings .er-switch-track { position: absolute; inset: 0; border-radius: 12px; background: var(--fill_standard_primary, #8b8f96); transition: background .18s ease; cursor: pointer; }
+    .emorepo-ll-settings .er-switch-track::after { content: ""; position: absolute; width: 14px; height: 14px; left: 3px; top: 3px; border-radius: 50%; background: var(--icon_white, #fff); box-shadow: 0 1px 4px rgb(0 0 0 / 22%); transition: transform .18s ease; }
+    .emorepo-ll-settings .er-switch input:checked + .er-switch-track { background: var(--brand_standard, #0099ff); }
+    .emorepo-ll-settings .er-switch input:checked + .er-switch-track::after { transform: translateX(14px); }
+    .emorepo-ll-settings .er-switch input:focus-visible + .er-switch-track { box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand_standard, #0099ff) 30%, transparent); }
+    .emorepo-ll-settings .er-git-fields[data-disabled="true"] { opacity: .58; }
+    .emorepo-ll-settings .er-settings-footer { display: flex; align-items: center; gap: 14px; padding: 2px 16px 8px; }
+    .emorepo-ll-settings .er-message { min-height: 20px; color: var(--text_secondary, currentColor); white-space: pre-wrap; }
+    .emorepo-ll-settings .er-message[data-kind="success"] { color: var(--success_standard, #2da44e); }
+    .emorepo-ll-settings .er-message[data-kind="error"] { color: var(--error_standard, #d1242f); }
+    body.q-theme-tokens-dark .emorepo-ll-settings { --er-control-bg: var(--bg_top_light, #292b2f); --er-panel-bg: var(--fill_light_primary, #232529); --er-border: var(--border_dark, rgb(255 255 255 / 15%)); color-scheme: dark; }
+    .emorepo-ll-picker-backdrop { position: fixed; inset: 0; z-index: 10040; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
+    .emorepo-ll-picker { width: min(440px, calc(100vw - 32px)); max-height: min(580px, calc(100vh - 48px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 14px; background: var(--bg_bottom_standard, var(--bg_top_standard, #fff)); color: var(--text_primary, #111); box-shadow: 0 18px 54px rgb(0 0 0 / 35%); }
+    .emorepo-ll-picker header { display: flex; align-items: center; gap: 8px; padding: 14px 16px; font-weight: 600; }
+    .emorepo-ll-picker header button { margin-left: auto; border: 0; background: transparent; color: inherit; font-size: 20px; cursor: pointer; }
+    .emorepo-ll-picker .er-picker-list { display: grid; gap: 4px; overflow: auto; padding: 4px 10px 12px; }
+    .emorepo-ll-picker .er-picker-item { border: 0; border-radius: 8px; padding: 9px 10px; text-align: left; background: transparent; color: inherit; cursor: pointer; }
+    .emorepo-ll-picker .er-picker-item:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+    .emorepo-ll-picker .er-picker-status { padding: 8px 16px 14px; white-space: pre-wrap; }
+    #${PANEL_ID} .er-context-menu { position: absolute; z-index: 8; display: none; min-width: 132px; max-width: 240px; max-height: calc(100% - 16px); overflow: auto; box-sizing: border-box; padding: 5px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 94%, transparent); box-shadow: 0 12px 32px rgb(0 0 0 / 24%); backdrop-filter: blur(18px); }
+    #${PANEL_ID} .er-context-menu[data-open="true"] { display: grid; gap: 2px; }
+    #${PANEL_ID} .er-context-title { overflow: hidden; padding: 5px 8px 3px; color: var(--text_secondary, currentColor); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    #${PANEL_ID} .er-context-separator { height: 1px; margin: 4px 3px; background: color-mix(in srgb, currentColor 14%, transparent); }
+    #${PANEL_ID} .er-context-menu button { min-height: 30px; border: 0; border-radius: 6px; padding: 5px 9px; background: transparent; color: inherit; font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+    #${PANEL_ID} .er-context-menu button:hover { background: var(--overlay_hover, color-mix(in srgb, currentColor 10%, transparent)); }
+    #${PANEL_ID} .er-context-menu button[data-danger="true"] { color: var(--error_standard, #ff5c5c); }
+    #${PANEL_ID} .er-dialog-layer { position: absolute; inset: 0; z-index: 9; display: none; place-items: center; padding: 16px; box-sizing: border-box; background: rgb(0 0 0 / 32%); }
+    #${PANEL_ID} .er-dialog-layer[data-open="true"] { display: grid; }
+    #${PANEL_ID} .er-dialog { width: min(340px, 100%); box-sizing: border-box; padding: 15px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 11px; background: var(--background-color-cb, var(--bg_top_standard, #fff)); box-shadow: 0 16px 42px rgb(0 0 0 / 30%); }
+    #${PANEL_ID} .er-dialog-title { font-size: 15px; font-weight: 650; }
+    #${PANEL_ID} .er-dialog-message { margin-top: 9px; color: var(--text_secondary, currentColor); font-size: 12px; line-height: 18px; white-space: pre-wrap; }
+    #${PANEL_ID} .er-dialog input, #${PANEL_ID} .er-dialog select { width: 100%; height: 32px; box-sizing: border-box; margin-top: 12px; padding: 5px 8px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 6px; outline: none; background: var(--background-color-cb, var(--bg_top_standard, #fff)); color: inherit; font: inherit; }
+    #${PANEL_ID} .er-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+    #${PANEL_ID} .er-dialog-actions button { min-width: 64px; height: 30px; border: 0; border-radius: 6px; background: color-mix(in srgb, currentColor 9%, transparent); color: inherit; cursor: pointer; }
+    #${PANEL_ID} .er-dialog-actions .er-dialog-confirm { background: var(--brand_standard, #0099ff); color: var(--on_brand_primary, #fff); }
+    #${PANEL_ID} .er-dialog-actions .er-dialog-confirm[data-danger="true"] { background: var(--error_standard, #d1242f); color: #fff; }
+    #${PANEL_ID} .er-toast { position: absolute; z-index: 10; right: 14px; bottom: 14px; max-width: calc(100% - 28px); padding: 7px 10px; border-radius: 7px; background: color-mix(in srgb, var(--background-color-cb, #fff) 94%, transparent); box-shadow: 0 8px 24px rgb(0 0 0 / 24%); font-size: 12px; opacity: 0; pointer-events: none; transform: translateY(5px); transition: opacity 120ms, transform 120ms; }
+    #${PANEL_ID} .er-toast[data-open="true"] { opacity: 1; transform: translateY(0); }
+    #${PANEL_ID} .er-toast[data-kind="error"] { color: var(--error_standard, #ff5c5c); }
+  `;
+  document.head.appendChild(style);
+}
+
+function isVisible(element) {
+  if (!element?.getClientRects?.().length) return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function getToolbarPlacement() {
+  const inputAreas = Array.from(document.querySelectorAll(".chat-input-area"));
+  const areas = inputAreas.filter(isVisible);
+  for (const area of areas.length ? areas : inputAreas) {
+    const liteToolsEntry = area.querySelector(".lite-tools-bar");
+    if (liteToolsEntry?.parentElement) return { target: liteToolsEntry.parentElement, after: liteToolsEntry };
+    for (const selector of toolbarSelectors) {
+      const target = area.querySelector(selector);
+      if (target) return { target, after: null };
+    }
+  }
+  return null;
+}
+
+function scheduleEnsureToolbar() {
+  if (ensureScheduled) return;
+  ensureScheduled = true;
+  queueMicrotask(() => {
+    ensureScheduled = false;
+    ensureToolbar();
+  });
+}
+
+function ensureToolbar() {
+  injectStyle();
+  const placement = getToolbarPlacement();
+  if (!placement) return false;
+  const { target, after } = placement;
+  const existing = document.getElementById(TOOLBAR_ID);
+  if (existing) {
+    toolbarButton = existing;
+    if (after && existing.previousElementSibling !== after) {
+      closePanel();
+      after.insertAdjacentElement("afterend", existing);
+    } else if (!after && existing.parentElement !== target) {
+      closePanel();
+      target.insertAdjacentElement("afterbegin", existing);
+    }
+    return true;
+  }
+  closePanel();
+  toolbarButton = document.createElement("div");
+  toolbarButton.id = TOOLBAR_ID;
+  toolbarButton.className = "bar-icon emorepo-ll-toolbar-entry";
+  toolbarButton.innerHTML = `<div class="er-toolbar-action" role="button" tabindex="0" bf-toolbar-item="" bf-label-inner="true" aria-label="EmoRepo 本地表情" title="EmoRepo 本地表情"><i class="er-toolbar-icon q-svg-icon q-icon">${LOCAL_EMOTICON_ICON}</i></div>`;
+  const action = toolbarButton.querySelector(".er-toolbar-action");
+  action.addEventListener("click", togglePanel);
+  action.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      togglePanel();
+    }
+  });
+  if (after) after.insertAdjacentElement("afterend", toolbarButton);
+  else target.insertAdjacentElement("afterbegin", toolbarButton);
+  log("toolbar.inserted", { target: target.className, afterLiteTools: Boolean(after) });
+  return true;
+}
+
+function createPanel() {
+  if (panel?.isConnected) return panel;
+  const host = getPanelInputArea();
+  if (!host) return null;
+  panel = document.createElement("section");
+  panel.id = PANEL_ID;
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "EmoRepo 本地表情");
+  panel.setAttribute("aria-hidden", "true");
+  panel.innerHTML = `
+    <header class="er-panel-header">
+      <div class="er-heading"><div class="er-title">EmoRepo</div><div class="er-pack-title">本地表情</div></div>
+      <button class="er-sync" type="button" title="同步 Git">同步</button>
+      <span class="er-edit-count" hidden>已选 0</span>
+      <button class="er-batch-move" type="button" hidden disabled>移动</button>
+      <button class="er-batch-delete" type="button" hidden disabled>删除</button>
+      <button class="er-multi-select" type="button">多选</button>
+    </header>
+    <div class="er-panel-body">
+      <main class="er-content"><div class="er-status">正在读取仓库…</div></main>
+      <aside class="er-sidebar" aria-label="表情分组"><div class="er-rail-fixed er-recent-slot"></div><div class="er-tabs"></div><div class="er-rail-fixed er-collapsed-slot"></div></aside>
+    </div>
+    <div class="er-context-menu" data-open="false" role="menu"></div>
+    <div class="er-dialog-layer" data-open="false"></div>
+    <div class="er-toast" data-open="false" role="status" aria-live="polite"></div>
+  `;
+  panel.querySelector(".er-sync").addEventListener("click", runManualGitSync);
+  panel.querySelector(".er-multi-select").addEventListener("click", toggleMultiSelectMode);
+  panel.querySelector(".er-batch-move").addEventListener("click", showBatchMoveDialog);
+  panel.querySelector(".er-batch-delete").addEventListener("click", confirmBatchDelete);
+  panel.addEventListener("click", handlePanelClick);
+  panel.addEventListener("contextmenu", handlePanelContextMenu);
+  panel.addEventListener("mouseover", handleEmoticonMouseOver);
+  panel.addEventListener("mouseout", handleEmoticonMouseOut);
+  panel.querySelector(".er-context-menu").addEventListener("click", handleContextMenuClick);
+  panel.querySelector(".er-content").addEventListener("scroll", handlePanelScroll, { passive: true });
+  host.appendChild(panel);
+  return panel;
+}
+
+function getPanelInputArea() {
+  const ownArea = toolbarButton?.closest?.(".chat-input-area");
+  if (ownArea && isVisible(ownArea)) return ownArea;
+  return Array.from(document.querySelectorAll(".chat-input-area")).find(isVisible) || null;
+}
+
+function getChatContentTop(inputArea) {
+  const chat = inputArea?.closest?.(".group-chat") || inputArea?.parentElement;
+  const candidates = [
+    chat?.querySelector?.(".chat-msg-area"),
+    chat,
+  ].filter((element) => element && isVisible(element));
+  const top = candidates[0]?.getBoundingClientRect?.().top;
+  return Number.isFinite(top) ? top : 8;
+}
+
+function updatePanelGeometry() {
+  if (!panel?.isConnected) return false;
+  const inputArea = getPanelInputArea();
+  if (!inputArea) return false;
+  if (panel.parentElement !== inputArea) inputArea.appendChild(panel);
+  const areaRect = inputArea.getBoundingClientRect();
+  const buttonRect = toolbarButton?.getBoundingClientRect?.() || areaRect;
+  const edge = 8;
+  const gap = 8;
+  const contentTop = getChatContentTop(inputArea);
+  const availableWidth = areaRect.width - edge * 2;
+  const availableHeight = areaRect.top - gap - contentTop - edge;
+  if (availableWidth < 240 || availableHeight < 160) return false;
+  const width = Math.min(560, availableWidth);
+  const height = Math.min(450, availableHeight);
+  const minLeft = areaRect.left + edge;
+  const maxLeft = Math.max(minLeft, areaRect.right - edge - width);
+  const preferredLeft = buttonRect.left;
+  const left = Math.min(maxLeft, Math.max(minLeft, preferredLeft));
+  const top = Math.max(contentTop + edge, areaRect.top - gap - height);
+  panel.style.left = `${Math.round(left - areaRect.left)}px`;
+  panel.style.top = `${Math.round(top - areaRect.top)}px`;
+  panel.style.width = `${Math.round(width)}px`;
+  panel.style.height = `${Math.round(height)}px`;
+  panel.dataset.compact = String(width < 420);
+  return true;
+}
+
+function observePanelBounds() {
+  panelResizeObserver?.disconnect();
+  panelResizeObserver = null;
+  const inputArea = getPanelInputArea();
+  if (!inputArea || typeof ResizeObserver !== "function") return;
+  panelResizeObserver = new ResizeObserver(() => {
+    if (panel?.dataset.open === "true") {
+      hideEmoticonPreview();
+      updatePanelGeometry();
+    }
+  });
+  panelResizeObserver.observe(inputArea);
+}
+
+async function runManualGitSync(event) {
+  event.stopPropagation();
+  const button = panel.querySelector(".er-sync");
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const result = await window.emoRepoLL.syncGit();
+    if (!result.success) throw new Error(result.lastError || "Git 同步失败");
+    await refreshPanel();
+  } catch (error) {
+    log("git.syncFailed", { message: error?.message || String(error) });
+  } finally {
+    button.disabled = false;
+    button.textContent = "同步";
+  }
+}
+
+async function togglePanel() {
+  const element = createPanel();
+  if (!element) return;
+  if (element.dataset.open === "true") {
+    closePanel();
+    return;
+  }
+  if (!updatePanelGeometry()) return;
+  element.dataset.open = "true";
+  element.setAttribute("aria-hidden", "false");
+  observePanelBounds();
+  await refreshPanel();
+}
+
+function closePanel() {
+  if (panel) {
+    panel.dataset.open = "false";
+    panel.setAttribute("aria-hidden", "true");
+  }
+  hideEmoticonPreview();
+  closeContextMenu();
+  const dialogLayer = panel?.querySelector?.(".er-dialog-layer");
+  if (dialogLayer) {
+    dialogLayer.dataset.open = "false";
+    dialogLayer.textContent = "";
+  }
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  clearTimeout(activePackSyncTimer);
+  activePackSyncTimer = null;
+  panelResizeObserver?.disconnect();
+  panelResizeObserver = null;
+  collapsedExpanded = false;
+  multiSelectMode = false;
+  selectedItems.clear();
+  updateMultiSelectUi();
+}
+
+function isInsidePanelOrEntry(target) {
+  return target instanceof Node && (panel?.contains(target) || toolbarButton?.contains(target));
+}
+
+function closePanelFromOutside(event) {
+  if (panel?.dataset.open === "true" && !isInsidePanelOrEntry(event.target)) closePanel();
+}
+
+function handleNavigationSuccess() {
+  closePanel();
+  scheduleEnsureToolbar();
+}
+
+async function refreshPanel() {
+  const element = createPanel();
+  if (!element) return;
+  hideEmoticonPreview();
+  const content = element.querySelector(".er-content");
+  content.innerHTML = '<div class="er-status">正在读取仓库…</div>';
+  try {
+    config = await window.emoRepoLL.getConfig();
+    if (!config.repositoryPath) throw new Error("尚未选择 EmoRepo 仓库，请先进入 LiteLoader 设置完成配置。");
+    snapshot = await window.emoRepoLL.loadRepository();
+    chooseValidActivePack();
+    renderPanel();
+    log("repository.loaded", snapshot.counts);
+  } catch (error) {
+    snapshot = null;
+    content.innerHTML = "";
+    const status = document.createElement("div");
+    status.className = "er-status";
+    status.textContent = error?.message || String(error);
+    content.appendChild(status);
+    element.querySelector(".er-tabs").textContent = "";
+    element.querySelector(".er-recent-slot").textContent = "";
+    element.querySelector(".er-collapsed-slot").textContent = "";
+    log("repository.error", { message: error?.message || String(error), stack: error?.stack || "" });
+  }
+}
+
+function chooseValidActivePack() {
+  const names = new Set(snapshot.packs
+    .filter((pack) => !pack.collapsed || collapsedExpanded)
+    .map((pack) => pack.name));
+  if (activePackName === "__recent__" && snapshot.recent.items.length) return;
+  if (names.has(activePackName)) return;
+  const firstNormal = snapshot.packs.find((pack) => !pack.collapsed);
+  const firstCollapsed = collapsedExpanded ? snapshot.packs.find((pack) => pack.collapsed) : null;
+  activePackName = snapshot.recent.items.length ? "__recent__" : firstNormal?.name || firstCollapsed?.name || "";
+}
+
+function getRecentGroup() {
+  return snapshot.recent.items.length
+    ? {
+      id: "__recent__",
+      name: "最近使用",
+      railName: "最近",
+      icon: snapshot.recent.items[0]?.path || "",
+      items: snapshot.recent.items,
+      recent: true,
+    }
+    : null;
+}
+
+function packToGroup(pack) {
+  return {
+    id: pack.name,
+    name: pack.name,
+    railName: pack.name,
+    icon: pack.icon,
+    items: pack.items,
+    recent: false,
+    collapsed: pack.collapsed === true,
+  };
+}
+
+function getPanelGroups() {
+  const recent = getRecentGroup();
+  const normal = snapshot.packs.filter((pack) => !pack.collapsed).map(packToGroup);
+  const collapsed = collapsedExpanded
+    ? snapshot.packs.filter((pack) => pack.collapsed).map(packToGroup)
+    : [];
+  return [...(recent ? [recent] : []), ...normal, ...collapsed];
+}
+
+function createCollapsedToggle(count) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "er-collapsed-toggle";
+  button.dataset.expanded = String(collapsedExpanded);
+  button.title = collapsedExpanded ? "收起折叠表情包" : `展开 ${count} 个折叠表情包`;
+  const icon = document.createElement("span");
+  icon.className = "er-collapsed-icon";
+  icon.textContent = collapsedExpanded ? "⌃" : "⌄";
+  const label = document.createElement("span");
+  label.className = "er-collapsed-label";
+  label.textContent = `折叠 ${count}`;
+  button.append(icon, label);
+  return button;
+}
+
+function renderPanel({ jumpToActive = true } = {}) {
+  const tabs = panel.querySelector(".er-tabs");
+  const recentSlot = panel.querySelector(".er-recent-slot");
+  const collapsedSlot = panel.querySelector(".er-collapsed-slot");
+  const content = panel.querySelector(".er-content");
+  const groups = getPanelGroups();
+  const recent = groups.find((group) => group.recent);
+  const normalGroups = groups.filter((group) => !group.recent && !group.collapsed);
+  const collapsedGroups = groups.filter((group) => group.collapsed);
+  const collapsedCount = snapshot.packs.filter((pack) => pack.collapsed).length;
+  const tabFragment = document.createDocumentFragment();
+  const folderFragment = document.createDocumentFragment();
+  hideEmoticonPreview();
+  tabs.textContent = "";
+  recentSlot.textContent = "";
+  collapsedSlot.textContent = "";
+  content.textContent = "";
+  if (recent) recentSlot.appendChild(createTab(recent.id, recent.railName, recent.icon));
+  normalGroups.forEach((group) => {
+    tabFragment.appendChild(createTab(group.id, group.railName, group.icon));
+  });
+  if (collapsedExpanded && collapsedCount) tabFragment.appendChild(createCollapsedToggle(collapsedCount));
+  collapsedGroups.forEach((group) => {
+    tabFragment.appendChild(createTab(group.id, group.railName, group.icon));
+  });
+  groups.forEach((group) => folderFragment.appendChild(createFolder(group)));
+  tabs.appendChild(tabFragment);
+  content.appendChild(folderFragment);
+  if (collapsedCount && !collapsedExpanded) collapsedSlot.appendChild(createCollapsedToggle(collapsedCount));
+  if (!groups.length) {
+    const empty = document.createElement("div");
+    empty.className = "er-status";
+    empty.textContent = collapsedCount ? "表情包均已折叠，请点击右下角“折叠”展开。" : "仓库中没有可显示的表情包。";
+    content.appendChild(empty);
+  }
+  setActivePack(activePackName, { scrollRail: jumpToActive });
+  if (jumpToActive) jumpToPack(activePackName, false);
+  updateMultiSelectUi();
+}
+
+function toggleCollapsedGroups() {
+  const collapsedPacks = snapshot?.packs?.filter?.((pack) => pack.collapsed) || [];
+  if (!collapsedPacks.length) return;
+  hideEmoticonPreview();
+  closeContextMenu();
+  const content = panel.querySelector(".er-content");
+  const previousContentScrollTop = content.scrollTop;
+  collapsedExpanded = !collapsedExpanded;
+  if (!collapsedExpanded) {
+    const lastNormal = snapshot.packs.filter((pack) => !pack.collapsed).at(-1);
+    activePackName = lastNormal?.name || (snapshot.recent.items.length ? "__recent__" : "");
+  }
+  chooseValidActivePack();
+  renderPanel({ jumpToActive: false });
+  content.scrollTop = Math.min(previousContentScrollTop, Math.max(content.scrollHeight - content.clientHeight, 0));
+  if (!collapsedExpanded) return;
+  const tabs = panel.querySelector(".er-tabs");
+  const inlineToggle = tabs.querySelector(".er-collapsed-toggle");
+  const top = Math.max((inlineToggle?.offsetTop || 0) - 2, 0);
+  if (typeof tabs.scrollTo === "function") tabs.scrollTo({ top, behavior: "smooth" });
+  else tabs.scrollTop = top;
+}
+
+function createTab(name, label, iconPath = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "er-tab";
+  button.dataset.pack = name;
+  button.dataset.active = String(name === activePackName);
+  button.title = label;
+  let icon;
+  if (iconPath) {
+    icon = document.createElement("img");
+    icon.className = "er-tab-image";
+    icon.loading = "lazy";
+    icon.src = toLocalUrl(iconPath);
+    icon.alt = "";
+  } else {
+    icon = document.createElement("span");
+    icon.className = "er-tab-fallback";
+    icon.textContent = "☺";
+  }
+  const text = document.createElement("span");
+  text.className = "er-tab-label";
+  text.textContent = label;
+  button.append(icon, text);
+  return button;
+}
+
+function createFolder(group) {
+  const section = document.createElement("section");
+  section.className = "er-folder";
+  section.dataset.pack = group.id;
+  const title = document.createElement("div");
+  title.className = "er-folder-title";
+  const name = document.createElement("span");
+  name.textContent = group.name;
+  const count = document.createElement("span");
+  count.className = "er-folder-count";
+  count.textContent = `${group.items.length}`;
+  title.append(name, count);
+  const grid = document.createElement("div");
+  grid.className = "er-grid";
+  grid.style.setProperty("--emorepo-columns", String(config?.columns || 4));
+  group.items.forEach((item) => grid.appendChild(createItem(item, group.recent ? item.package : group.id, group.recent)));
+  if (!grid.childElementCount) {
+    const empty = document.createElement("div");
+    empty.className = "er-status";
+    empty.textContent = "这个表情包目前没有可显示的文件。";
+    section.append(title, empty);
+  } else section.append(title, grid);
+  return section;
+}
+
+function createItem(item, packageName, recent = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "er-item";
+  button.title = item.name;
+  button.dataset.path = item.path;
+  button.dataset.package = packageName;
+  button.dataset.name = item.name;
+  button.dataset.md5 = item.md5;
+  button.dataset.recent = String(recent);
+  button.dataset.selected = String(!recent && selectedItems.has(getSelectionKey(packageName, item.name)));
+  const image = document.createElement("img");
+  image.loading = "lazy";
+  image.src = toLocalUrl(item.path);
+  button.appendChild(image);
+  return button;
+}
+
+function contextButton(label, action, { danger = false, value = "" } = {}) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.dataset.action = action;
+  if (value) button.dataset.value = value;
+  if (danger) button.dataset.danger = "true";
+  button.textContent = label;
+  return button;
+}
+
+function closeContextMenu() {
+  contextTarget = null;
+  contextPoint = null;
+  const menu = panel?.querySelector?.(".er-context-menu");
+  if (!menu) return;
+  menu.dataset.open = "false";
+  menu.textContent = "";
+}
+
+function positionContextMenu(menu) {
+  const panelRect = panel.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const point = contextPoint || { x: panelRect.left + 8, y: panelRect.top + 8 };
+  const left = Math.max(8, Math.min(point.x - panelRect.left, panelRect.width - menuRect.width - 8));
+  const top = Math.max(8, Math.min(point.y - panelRect.top, panelRect.height - menuRect.height - 8));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function renderDefaultContextMenu() {
+  const menu = panel.querySelector(".er-context-menu");
+  menu.textContent = "";
+  if (contextTarget?.type === "item") {
+    menu.append(
+      contextButton("复制", "copy"),
+      contextButton("打开文件夹", "open-item-folder"),
+    );
+    if (!contextTarget.recent) {
+      const separator = document.createElement("div");
+      separator.className = "er-context-separator";
+      menu.append(
+        separator,
+        contextButton("移动到…", "move"),
+        contextButton("设为封面", "set-icon"),
+        contextButton("删除", "delete-item", { danger: true }),
+      );
+    }
+  } else if (contextTarget?.type === "pack") {
+    const pack = snapshot?.packs?.find((candidate) => candidate.name === contextTarget.package);
+    if (!pack) return closeContextMenu();
+    menu.append(
+      contextButton("重命名", "rename-pack"),
+      contextButton(pack.collapsed ? "取消折叠" : "折叠", "toggle-collapsed"),
+      contextButton("清空封面", "clear-icon"),
+      contextButton("打开文件夹", "open-pack-folder"),
+    );
+    const separator = document.createElement("div");
+    separator.className = "er-context-separator";
+    menu.append(separator, contextButton("删除表情包", "delete-pack", { danger: true }));
+  }
+  menu.dataset.open = "true";
+  positionContextMenu(menu);
+}
+
+function renderMoveContextMenu() {
+  const menu = panel.querySelector(".er-context-menu");
+  menu.textContent = "";
+  const title = document.createElement("div");
+  title.className = "er-context-title";
+  title.textContent = "移动到";
+  menu.appendChild(title);
+  snapshot.packs.filter((pack) => pack.name !== contextTarget.package).forEach((pack) => {
+    menu.appendChild(contextButton(`${pack.collapsed ? "[低频] " : ""}${pack.name}`, "move-target", { value: pack.name }));
+  });
+  const separator = document.createElement("div");
+  separator.className = "er-context-separator";
+  menu.append(separator, contextButton("新建表情包…", "new-pack"), contextButton("返回", "back"));
+  menu.dataset.open = "true";
+  positionContextMenu(menu);
+}
+
+function handlePanelContextMenu(event) {
+  const item = event.target.closest?.(".er-item");
+  const packElement = event.target.closest?.(".er-tab, .er-folder-title");
+  const packageName = packElement?.closest?.("[data-pack]")?.dataset?.pack || packElement?.dataset?.pack;
+  if (!item && (!packageName || packageName === "__recent__")) return;
+  if (item && multiSelectMode) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  hideEmoticonPreview();
+  contextPoint = { x: event.clientX, y: event.clientY };
+  contextTarget = item ? {
+    type: "item",
+    path: item.dataset.path,
+    package: item.dataset.package,
+    name: item.dataset.name,
+    md5: item.dataset.md5,
+    recent: item.dataset.recent === "true",
+  } : { type: "pack", package: packageName };
+  renderDefaultContextMenu();
+}
+
+function showToast(message, kind = "success") {
+  const toast = panel?.querySelector?.(".er-toast");
+  if (!toast) return;
+  clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.dataset.kind = kind;
+  toast.dataset.open = "true";
+  toastTimer = setTimeout(() => { toast.dataset.open = "false"; }, 1800);
+}
+
+function showPanelDialog({ title, message = "", inputValue = null, choices = null, confirmLabel = "确定", danger = false, onConfirm }) {
+  const layer = panel.querySelector(".er-dialog-layer");
+  layer.textContent = "";
+  const dialog = document.createElement("div");
+  dialog.className = "er-dialog";
+  const titleElement = document.createElement("div");
+  titleElement.className = "er-dialog-title";
+  titleElement.textContent = title;
+  dialog.appendChild(titleElement);
+  if (message) {
+    const messageElement = document.createElement("div");
+    messageElement.className = "er-dialog-message";
+    messageElement.textContent = message;
+    dialog.appendChild(messageElement);
+  }
+  let input = null;
+  if (inputValue !== null) {
+    input = document.createElement("input");
+    input.type = "text";
+    input.value = inputValue;
+    input.spellcheck = false;
+    dialog.appendChild(input);
+  }
+  let select = null;
+  if (Array.isArray(choices)) {
+    select = document.createElement("select");
+    choices.forEach((choice) => {
+      const option = document.createElement("option");
+      option.value = choice.value;
+      option.textContent = choice.label;
+      select.appendChild(option);
+    });
+    dialog.appendChild(select);
+  }
+  const status = document.createElement("div");
+  status.className = "er-dialog-message";
+  const actions = document.createElement("div");
+  actions.className = "er-dialog-actions";
+  const cancel = contextButton("取消", "dialog-cancel");
+  const confirm = contextButton(confirmLabel, "dialog-confirm", { danger });
+  confirm.className = "er-dialog-confirm";
+  const close = () => { layer.dataset.open = "false"; layer.textContent = ""; };
+  cancel.addEventListener("click", close);
+  confirm.addEventListener("click", async () => {
+    confirm.disabled = true;
+    cancel.disabled = true;
+    status.textContent = "正在处理…";
+    try {
+      await onConfirm(select ? select.value : (input?.value?.trim?.() ?? ""));
+      close();
+    } catch (error) {
+      status.textContent = error?.message || String(error);
+      confirm.disabled = false;
+      cancel.disabled = false;
+    }
+  });
+  input?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") confirm.click();
+    if (event.key === "Escape") close();
+  });
+  actions.append(cancel, confirm);
+  dialog.append(status, actions);
+  layer.appendChild(dialog);
+  layer.dataset.open = "true";
+  setTimeout(() => {
+    (input || select)?.focus();
+    input?.select();
+  });
+}
+
+function getSelectionKey(packageName, name) {
+  return `${packageName}\u0000${name}`;
+}
+
+function updateMultiSelectUi() {
+  if (!panel?.isConnected) return;
+  const validKeys = new Set((snapshot?.packs || []).flatMap((pack) =>
+    pack.items.map((item) => getSelectionKey(pack.name, item.name))));
+  selectedItems.forEach((_item, key) => {
+    if (!validKeys.has(key)) selectedItems.delete(key);
+  });
+  const count = selectedItems.size;
+  panel.dataset.multiSelect = String(multiSelectMode);
+  const countElement = panel.querySelector(".er-edit-count");
+  const moveButton = panel.querySelector(".er-batch-move");
+  const deleteButton = panel.querySelector(".er-batch-delete");
+  const toggleButton = panel.querySelector(".er-multi-select");
+  if (countElement) {
+    countElement.hidden = !multiSelectMode;
+    countElement.textContent = `已选 ${count}`;
+  }
+  if (moveButton) {
+    moveButton.hidden = !multiSelectMode;
+    moveButton.disabled = count === 0;
+  }
+  if (deleteButton) {
+    deleteButton.hidden = !multiSelectMode;
+    deleteButton.disabled = count === 0;
+  }
+  if (toggleButton) toggleButton.textContent = multiSelectMode ? "取消" : "多选";
+  panel.querySelectorAll(".er-item").forEach((item) => {
+    const selectable = item.dataset.recent !== "true";
+    item.dataset.selected = String(selectable && selectedItems.has(getSelectionKey(item.dataset.package, item.dataset.name)));
+  });
+}
+
+function exitMultiSelectMode() {
+  multiSelectMode = false;
+  selectedItems.clear();
+  updateMultiSelectUi();
+}
+
+function toggleMultiSelectMode(event) {
+  event?.stopPropagation?.();
+  hideEmoticonPreview();
+  closeContextMenu();
+  multiSelectMode = !multiSelectMode;
+  selectedItems.clear();
+  updateMultiSelectUi();
+}
+
+function toggleSelectedItem(item) {
+  if (item.dataset.recent === "true") return;
+  const identity = { package: item.dataset.package, name: item.dataset.name };
+  const key = getSelectionKey(identity.package, identity.name);
+  if (selectedItems.has(key)) selectedItems.delete(key);
+  else selectedItems.set(key, identity);
+  updateMultiSelectUi();
+}
+
+function showBatchMoveDialog(event) {
+  event?.stopPropagation?.();
+  const items = Array.from(selectedItems.values());
+  if (!items.length) return;
+  showPanelDialog({
+    title: `移动 ${items.length} 个表情`,
+    message: "可以跨表情包选择；已经位于目标表情包中的项目会跳过。",
+    choices: snapshot.packs.map((pack) => ({
+      value: pack.name,
+      label: `${pack.collapsed ? "[低频] " : ""}${pack.name}`,
+    })),
+    confirmLabel: "移动",
+    onConfirm: async (targetPackage) => {
+      const result = await window.emoRepoLL.moveEmoticonsBatch({ items, targetPackage });
+      exitMultiSelectMode();
+      await refreshPanel();
+      const suffix = result.failed ? `，${result.failed} 个失败` : (result.skipped ? `，${result.skipped} 个已在目标包` : "");
+      showToast(`已移动 ${result.succeeded} 个${suffix}`, result.failed && !result.succeeded ? "error" : "success");
+    },
+  });
+}
+
+function confirmBatchDelete(event) {
+  event?.stopPropagation?.();
+  const items = Array.from(selectedItems.values());
+  if (!items.length) return;
+  showPanelDialog({
+    title: "删除所选表情？",
+    message: `将从仓库删除所选的 ${items.length} 个表情；操作完成后会按现有规则同步到 Git。`,
+    confirmLabel: "删除",
+    danger: true,
+    onConfirm: async () => {
+      const result = await window.emoRepoLL.deleteEmoticonsBatch({ items });
+      exitMultiSelectMode();
+      await refreshPanel();
+      const suffix = result.failed ? `，${result.failed} 个失败` : "";
+      showToast(`已删除 ${result.succeeded} 个${suffix}`, result.failed && !result.succeeded ? "error" : "success");
+    },
+  });
+}
+
+async function runContextMutation(label, operation) {
+  try {
+    const result = await operation();
+    showToast(result?.recentWarning ? `${label}（最近记录更新失败）` : label);
+    if (result?.recentWarning) log("recent.maintenanceFailed", { label, message: result.recentWarning });
+    await refreshPanel();
+  } catch (error) {
+    showToast(error?.message || String(error), "error");
+    log("repository.mutationFailed", { label, message: error?.message || String(error) });
+  }
+}
+
+async function handleContextMenuClick(event) {
+  event.stopPropagation();
+  const button = event.target.closest("button[data-action]");
+  const action = button?.dataset.action;
+  if (!action || !contextTarget) return;
+  const target = { ...contextTarget };
+  if (action === "move") return renderMoveContextMenu();
+  if (action === "back") return renderDefaultContextMenu();
+  closeContextMenu();
+  try {
+    if (action === "copy") {
+      await window.emoRepoLL.copyImage({ package: target.package, name: target.name });
+      showToast("已复制表情");
+    } else if (action === "open-item-folder") {
+      await window.emoRepoLL.openPath({ package: target.package, name: target.name });
+    } else if (action === "open-pack-folder") {
+      await window.emoRepoLL.openPath({ package: target.package });
+    } else if (action === "set-icon") {
+      await runContextMutation("已设为封面", () => window.emoRepoLL.setPackIcon({ package: target.package, md5: target.md5 }));
+    } else if (action === "clear-icon") {
+      await runContextMutation("已清空封面", () => window.emoRepoLL.setPackIcon({ package: target.package, md5: null }));
+    } else if (action === "delete-item") {
+      await runContextMutation("已删除表情", () => window.emoRepoLL.deleteEmoticon({ package: target.package, name: target.name }));
+    } else if (action === "move-target") {
+      const destination = button.dataset.value;
+      await runContextMutation(`已移动到 ${destination}`, () => window.emoRepoLL.moveEmoticon({ sourcePackage: target.package, name: target.name, targetPackage: destination }));
+    } else if (action === "new-pack") {
+      showPanelDialog({
+        title: "新建表情包并移动",
+        message: "新表情包会追加到仓库末尾。",
+        inputValue: "",
+        confirmLabel: "创建并移动",
+        onConfirm: async (newName) => {
+          if (!newName) throw new Error("表情包名称不能为空");
+          await window.emoRepoLL.createPackAndMove({ sourcePackage: target.package, name: target.name, targetPackage: newName });
+          showToast(`已移动到 ${newName}`);
+          await refreshPanel();
+        },
+      });
+    } else if (action === "toggle-collapsed") {
+      const pack = snapshot.packs.find((candidate) => candidate.name === target.package);
+      await runContextMutation(pack?.collapsed ? "已取消折叠" : "已折叠", () => window.emoRepoLL.setPackCollapsed({ package: target.package, collapsed: !pack?.collapsed }));
+    } else if (action === "rename-pack") {
+      showPanelDialog({
+      title: "重命名表情包",
+      inputValue: target.package,
+      confirmLabel: "重命名",
+      onConfirm: async (newName) => {
+        if (!newName) throw new Error("表情包名称不能为空");
+        await window.emoRepoLL.renamePack({ oldName: target.package, newName });
+        activePackName = newName;
+        showToast("表情包已重命名");
+        await refreshPanel();
+      },
+      });
+    } else if (action === "delete-pack") {
+      const pack = snapshot.packs.find((candidate) => candidate.name === target.package);
+      showPanelDialog({
+      title: "删除表情包？",
+      message: `将删除“${target.package}”及其中 ${pack?.items?.length || 0} 张表情，此操作会同步到 Git 仓库。`,
+      confirmLabel: "删除",
+      danger: true,
+      onConfirm: async () => {
+        await window.emoRepoLL.deletePack({ package: target.package });
+        activePackName = "__recent__";
+        showToast("表情包已删除");
+        await refreshPanel();
+      },
+      });
+    }
+  } catch (error) {
+    showToast(error?.message || String(error), "error");
+    log("contextMenu.actionFailed", { action, message: error?.message || String(error) });
+  }
+}
+
+async function handlePanelClick(event) {
+  closeContextMenu();
+  const collapsedToggle = event.target.closest(".er-collapsed-toggle");
+  if (collapsedToggle) {
+    toggleCollapsedGroups();
+    return;
+  }
+  const tab = event.target.closest(".er-tab");
+  if (tab) {
+    hideEmoticonPreview();
+    jumpToPack(tab.dataset.pack, true);
+    return;
+  }
+  const item = event.target.closest(".er-item");
+  if (!item) return;
+  hideEmoticonPreview();
+  if (multiSelectMode) {
+    toggleSelectedItem(item);
+    return;
+  }
+  const success = await insertImage(item.dataset.path, 1);
+  if (!success) {
+    log("editor.missing", collectEditorDiagnostics());
+    return;
+  }
+  try {
+    await window.emoRepoLL.recordUse({ package: item.dataset.package, name: item.dataset.name });
+  } catch (error) {
+    log("recent.writeFailed", { message: error?.message || String(error) });
+  }
+  closePanel();
+}
+
+function setActivePack(packName, { scrollRail = true } = {}) {
+  const folder = Array.from(panel?.querySelectorAll?.(".er-folder") || []).find((candidate) => candidate.dataset.pack === packName);
+  if (!folder) return;
+  activePackName = packName;
+  panel.querySelectorAll(".er-tab").forEach((tab) => {
+    tab.dataset.active = String(tab.dataset.pack === packName);
+  });
+  panel.querySelector(".er-pack-title").textContent = folder.querySelector(".er-folder-title > span")?.textContent || "本地表情";
+  const railItem = Array.from(panel.querySelectorAll(".er-tab")).find((tab) => tab.dataset.pack === packName);
+  if (scrollRail) railItem?.scrollIntoView?.({ block: "nearest" });
+}
+
+function getScrollTopForFolder(content, folder, offset = 0) {
+  const contentRect = content.getBoundingClientRect();
+  const folderRect = folder.getBoundingClientRect();
+  return Math.max(folderRect.top - contentRect.top + content.scrollTop - offset, 0);
+}
+
+function jumpToPack(packName, smooth = true) {
+  const content = panel?.querySelector?.(".er-content");
+  const folder = Array.from(content?.querySelectorAll?.(".er-folder") || []).find((candidate) => candidate.dataset.pack === packName);
+  if (!content || !folder) return;
+  setActivePack(packName);
+  const top = getScrollTopForFolder(content, folder, 8);
+  if (typeof content.scrollTo === "function") content.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
+  else content.scrollTop = top;
+}
+
+function syncActivePackFromScroll() {
+  activePackSyncTimer = null;
+  const content = panel?.querySelector?.(".er-content");
+  const folders = Array.from(content?.querySelectorAll?.(".er-folder") || []);
+  if (!content || !folders.length) return;
+  const threshold = content.scrollTop + 24;
+  const active = folders.find((folder) => folder.offsetTop + folder.offsetHeight > threshold) || folders.at(-1);
+  if (active) setActivePack(active.dataset.pack);
+}
+
+function handlePanelScroll() {
+  hideEmoticonPreview();
+  closeContextMenu();
+  clearTimeout(activePackSyncTimer);
+  activePackSyncTimer = setTimeout(syncActivePackFromScroll, 20);
+}
+
+function ensureEmoticonPreview() {
+  const host = getPanelInputArea();
+  if (!host) return null;
+  if (!emoticonPreview?.isConnected) {
+    emoticonPreview = document.createElement("div");
+    emoticonPreview.className = "emorepo-ll-emoticon-preview";
+    emoticonPreview.dataset.open = "false";
+    emoticonPreview.setAttribute("aria-hidden", "true");
+    emoticonPreview.innerHTML = '<img src="" alt="">';
+  }
+  if (emoticonPreview.parentElement !== host) host.appendChild(emoticonPreview);
+  return emoticonPreview;
+}
+
+function positionEmoticonPreview(target) {
+  const preview = emoticonPreview;
+  const inputArea = getPanelInputArea();
+  if (!preview || !inputArea || !target?.isConnected) return false;
+  const areaRect = inputArea.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const gap = 8;
+  const edge = 8;
+  const topBoundary = getChatContentTop(inputArea) + edge;
+  const bottomBoundary = areaRect.top - gap;
+  const size = Math.min(220, areaRect.width - edge * 2, bottomBoundary - topBoundary);
+  if (size < 120) return false;
+  const minLeft = areaRect.left + edge;
+  const maxLeft = areaRect.right - edge - size;
+  const maxTop = bottomBoundary - size;
+  let left = targetRect.left + targetRect.width / 2 - size / 2;
+  const aboveTop = targetRect.top - size - gap;
+  const belowTop = targetRect.bottom + gap;
+  let top;
+  let placement;
+  if (aboveTop >= topBoundary) {
+    top = aboveTop;
+    placement = "above";
+  } else if (belowTop <= maxTop) {
+    top = belowTop;
+    placement = "below";
+  } else {
+    top = Math.max(topBoundary, Math.min(maxTop, belowTop));
+    placement = top >= targetRect.bottom ? "below" : "above";
+  }
+  left = Math.min(maxLeft, Math.max(minLeft, left));
+  top = Math.min(maxTop, Math.max(topBoundary, top));
+  preview.style.left = `${Math.round(left - areaRect.left)}px`;
+  preview.style.top = `${Math.round(top - areaRect.top)}px`;
+  preview.style.width = `${Math.round(size)}px`;
+  preview.style.height = `${Math.round(size)}px`;
+  preview.dataset.placement = placement;
+  return true;
+}
+
+function showEmoticonPreview(item) {
+  if (panel?.dataset.open !== "true" || !item?.isConnected) return;
+  const sourceImage = item.querySelector("img");
+  const src = sourceImage?.currentSrc || sourceImage?.src;
+  if (!src) return;
+  const preview = ensureEmoticonPreview();
+  if (!preview) return;
+  const image = preview.querySelector("img");
+  image.src = src;
+  image.alt = item.dataset.name || "";
+  if (!positionEmoticonPreview(item)) return;
+  preview.dataset.open = "true";
+  preview.setAttribute("aria-hidden", "false");
+}
+
+function hideEmoticonPreview() {
+  clearTimeout(emoticonPreviewTimer);
+  emoticonPreviewTimer = null;
+  if (!emoticonPreview) return;
+  emoticonPreview.dataset.open = "false";
+  emoticonPreview.setAttribute("aria-hidden", "true");
+}
+
+function handleEmoticonMouseOver(event) {
+  const item = event.target.closest?.(".er-item");
+  if (!item || item.contains(event.relatedTarget)) return;
+  hideEmoticonPreview();
+  emoticonPreviewTimer = setTimeout(() => showEmoticonPreview(item), 350);
+}
+
+function handleEmoticonMouseOut(event) {
+  const item = event.target.closest?.(".er-item");
+  if (item && !item.contains(event.relatedTarget)) hideEmoticonPreview();
+}
+
+function toLocalUrl(path) {
+  const encoded = String(path || "")
+    .replaceAll("\\", "/")
+    .split("/")
+    .map((part) => encodeURIComponent(encodeURIComponent(part)))
+    .join("/");
+  return `local:///${encoded}`;
+}
+
+async function insertImage(path, picSubType) {
+  const ckEditor = findVisible([".ck.ck-content.ck-editor__editable", ".ck-editor__editable"])
+    .find((element) => element.ckeditorInstance?.model);
+  if (ckEditor) {
+    const model = ckEditor.ckeditorInstance.model;
+    model.change((writer) => {
+      const position = model.document.selection.getFirstPosition();
+      const node = writer.createElement("msg-img", { data: JSON.stringify({ type: "pic", src: path, picSubType }) });
+      writer.insert(node, position);
+      writer.setSelection(writer.createPositionAt(node, "after"));
+    });
+    log("editor.inserted", { type: "ckeditor", path });
+    return true;
+  }
+  const editor = findVisible([".ProseMirror.ExEditor-qq-msg-editor", ".ExEditor-qq-msg-editor", ".ProseMirror"])[0];
+  const view = findProseMirrorView(editor);
+  const nodeType = view?.state?.schema?.nodes?.msgPic;
+  if (!view || !nodeType) return false;
+  const item = { type: "pic", src: path, path, sourcePath: path, localPath: path, picSubType, thumbUrl: "" };
+  const source = {
+    item,
+    data: JSON.stringify({ type: "pic", src: path, picSubType }),
+    type: "pic",
+    src: path,
+    path,
+    sourcePath: path,
+    localPath: path,
+    picSubType,
+  };
+  const attrs = Object.keys(nodeType.attrs || {}).length
+    ? Object.fromEntries(Object.keys(nodeType.attrs).map((name) => [name, source[name] ?? null]))
+    : { item };
+  let node = null;
+  try {
+    node = nodeType.createAndFill(attrs) || nodeType.create(attrs);
+  } catch (error) {
+    log("editor.nodeFailed", { message: error?.message || String(error), attrs: Object.keys(attrs) });
+  }
+  if (!node) return false;
+  try {
+    view.focus();
+    view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+    log("editor.inserted", { type: "prosemirror", path, attrs: Object.keys(attrs) });
+    return true;
+  } catch (error) {
+    log("editor.dispatchFailed", { message: error?.message || String(error) });
+    return false;
+  }
+}
+
+function findVisible(selectors) {
+  return selectors.flatMap((selector) => Array.from(document.querySelectorAll(selector))).filter(isVisible);
+}
+
+function isProseMirrorView(value) {
+  return Boolean(value && typeof value === "object" && value.state?.schema?.nodes && typeof value.dispatch === "function");
+}
+
+function findViewInValue(value, seen = new WeakSet(), depth = 0) {
+  if (!value || typeof value !== "object" || seen.has(value) || depth > 6) return null;
+  if (isProseMirrorView(value)) return value;
+  if (value instanceof Node || value === window || value === document) return null;
+  seen.add(value);
+  for (const key of ["view", "editorView", "pmView", "parent", "root", "docView"]) {
+    const result = findViewInValue(value[key], seen, depth + 1);
+    if (result) return result;
+  }
+  for (const key of Object.keys(value).slice(0, 80)) {
+    const result = findViewInValue(value[key], seen, depth + 1);
+    if (result) return result;
+  }
+  return null;
+}
+
+function findProseMirrorView(editor) {
+  if (!editor) return null;
+  const direct = findViewInValue(editor.pmViewDesc);
+  if (direct) return direct;
+  for (const element of [editor, editor.closest?.(".qq-msg-editor"), editor.parentElement].filter(Boolean)) {
+    for (const key of Object.getOwnPropertyNames(element).slice(0, 120)) {
+      const result = findViewInValue(element[key]);
+      if (result) return result;
+    }
+    for (const component of [
+      ...(Array.isArray(element.__VUE__) ? element.__VUE__ : []),
+      element.__vueParentComponent,
+      element.__vue_app__?._instance,
+    ].filter(Boolean)) {
+      const result = findViewInValue(component);
+      if (result) return result;
+    }
+  }
+  return null;
+}
+
+function collectEditorDiagnostics() {
+  return [".ck-editor__editable", ".ProseMirror", ".ExEditor-qq-msg-editor"].map((selector) => ({
+    selector,
+    count: document.querySelectorAll(selector).length,
+    visible: Array.from(document.querySelectorAll(selector)).filter(isVisible).length,
+  }));
+}
+
+async function onSettingWindowCreated(view) {
+  injectStyle();
+  view.setAttribute?.("data-title", "EmoRepo");
+  view.innerHTML = `
+    <div class="emorepo-ll-settings">
+      <setting-section data-title="表情仓库">
+        <setting-panel>
+          <div class="er-settings-list">
+            <div class="er-setting-row er-setting-row--path">
+              <div class="er-setting-copy">
+                <label class="er-setting-title" for="emorepo-ll-repository">EmoRepo 仓库位置</label>
+                <div class="er-setting-description">选择遵循 EmoRepo 协议的 Git 仓库目录。插件只会读取该目录中的 JSONL 索引和图片。</div>
+              </div>
+              <div class="er-path-row"><input id="emorepo-ll-repository" class="er-repository" type="text" readonly><button class="er-select" type="button">选择目录</button></div>
+            </div>
+            <div class="er-setting-row">
+              <div class="er-setting-copy">
+                <label class="er-setting-title" for="emorepo-ll-device">设备 ID</label>
+                <div class="er-setting-description">用于区分不同设备各自写入的最近使用记录。</div>
+              </div>
+              <input id="emorepo-ll-device" class="er-device" type="text" spellcheck="false">
+            </div>
+          </div>
+        </setting-panel>
+      </setting-section>
+      <setting-section data-title="面板与记录">
+        <setting-panel>
+          <div class="er-settings-list">
+            <div class="er-setting-row">
+              <div class="er-setting-copy">
+                <label class="er-setting-title" for="emorepo-ll-recent">每台设备最近记录数</label>
+                <div class="er-setting-description">合并最近使用时，每台设备最多保留的表情数量。</div>
+              </div>
+              <input id="emorepo-ll-recent" class="er-recent" type="number" min="0" max="1000">
+            </div>
+            <div class="er-setting-row">
+              <div class="er-setting-copy">
+                <label class="er-setting-title" for="emorepo-ll-columns">面板每行数量</label>
+                <div class="er-setting-description">控制表情面板一行显示 3 到 8 个表情。</div>
+              </div>
+              <input id="emorepo-ll-columns" class="er-columns" type="number" min="3" max="8">
+            </div>
+          </div>
+        </setting-panel>
+      </setting-section>
+      <setting-section data-title="Git 同步">
+        <setting-panel>
+          <div class="er-settings-list">
+            <div class="er-setting-row">
+              <div class="er-setting-copy">
+                <label class="er-setting-title" for="emorepo-ll-git-enabled">自动同步</label>
+                <div class="er-setting-description">定时提交本地改动、拉取远端更新并推送；默认关闭。</div>
+              </div>
+              <label class="er-switch" title="启用 Git 自动同步"><input id="emorepo-ll-git-enabled" class="er-git-enabled" type="checkbox"><span class="er-switch-track"></span></label>
+            </div>
+            <div class="er-git-fields">
+              <div class="er-setting-row">
+                <div class="er-setting-copy">
+                  <label class="er-setting-title" for="emorepo-ll-git-interval">远端检查间隔</label>
+                  <div class="er-setting-description">检查远端提交的时间间隔，单位为分钟。</div>
+                </div>
+                <input id="emorepo-ll-git-interval" class="er-git-interval" type="number" min="1" max="1440">
+              </div>
+              <div class="er-setting-row">
+                <div class="er-setting-copy">
+                  <label class="er-setting-title" for="emorepo-ll-recent-delay">最近使用同步延迟</label>
+                  <div class="er-setting-description">记录使用后等待多少分钟再同步；设为 0 表示立即同步。</div>
+                </div>
+                <input id="emorepo-ll-recent-delay" class="er-recent-delay" type="number" min="0" max="1440">
+              </div>
+              <div class="er-setting-row">
+                <div class="er-setting-copy">
+                  <label class="er-setting-title" for="emorepo-ll-commit-message">Git 提交信息</label>
+                  <div class="er-setting-description">自动提交表情仓库改动时使用的提交说明。</div>
+                </div>
+                <input id="emorepo-ll-commit-message" class="er-commit-message" type="text" spellcheck="false">
+              </div>
+            </div>
+          </div>
+        </setting-panel>
+      </setting-section>
+      <div class="er-settings-footer"><button class="er-save" type="button">保存设置</button><div class="er-message" role="status" aria-live="polite"></div></div>
+    </div>
+  `;
+  const pathInput = view.querySelector(".er-repository");
+  const deviceInput = view.querySelector(".er-device");
+  const recentInput = view.querySelector(".er-recent");
+  const columnsInput = view.querySelector(".er-columns");
+  const gitEnabledInput = view.querySelector(".er-git-enabled");
+  const gitIntervalInput = view.querySelector(".er-git-interval");
+  const recentDelayInput = view.querySelector(".er-recent-delay");
+  const commitMessageInput = view.querySelector(".er-commit-message");
+  const message = view.querySelector(".er-message");
+  const gitFields = view.querySelector(".er-git-fields");
+  const gitFieldInputs = Array.from(gitFields.querySelectorAll("input"));
+  const updateGitFields = () => {
+    const disabled = !gitEnabledInput.checked;
+    gitFields.dataset.disabled = String(disabled);
+    gitFieldInputs.forEach((input) => (input.disabled = disabled));
+  };
+  const setMessage = (text, kind = "") => {
+    message.textContent = text;
+    message.dataset.kind = kind;
+  };
+  const fill = (value) => {
+    pathInput.value = value.repositoryPath || "";
+    deviceInput.value = value.deviceId || "";
+    recentInput.value = String(value.recentLimit ?? 30);
+    columnsInput.value = String(value.columns ?? 4);
+    gitEnabledInput.checked = value.gitSyncEnabled === true;
+    gitIntervalInput.value = String(value.gitSyncIntervalMinutes ?? 30);
+    recentDelayInput.value = String(value.recentSyncDelayMinutes ?? 30);
+    commitMessageInput.value = value.commitMessage || "Update local emoticons";
+    updateGitFields();
+  };
+  try {
+    fill(await window.emoRepoLL.getConfig());
+  } catch (error) {
+    setMessage(error?.message || String(error), "error");
+  }
+  gitEnabledInput.addEventListener("change", updateGitFields);
+  view.querySelector(".er-select").addEventListener("click", async () => {
+    try {
+      const result = await window.emoRepoLL.selectRepository();
+      if (!result.canceled) pathInput.value = result.path;
+    } catch (error) {
+      setMessage(error?.message || String(error), "error");
+    }
+  });
+  view.querySelector(".er-save").addEventListener("click", async () => {
+    setMessage("正在保存…");
+    try {
+      const saved = await window.emoRepoLL.updateConfig({
+        repositoryPath: pathInput.value,
+        deviceId: deviceInput.value,
+        recentLimit: Number(recentInput.value),
+        columns: Number(columnsInput.value),
+        gitSyncEnabled: gitEnabledInput.checked,
+        gitSyncIntervalMinutes: Number(gitIntervalInput.value),
+        recentSyncDelayMinutes: Number(recentDelayInput.value),
+        commitMessage: commitMessageInput.value,
+      });
+      fill(saved);
+      setMessage("已保存。重新打开表情面板后生效。", "success");
+    } catch (error) {
+      setMessage(error?.message || String(error), "error");
+    }
+  });
+}
+
+function onVueComponentMount(component) {
+  const element = component?.vnode?.el;
+  if (element?.closest?.(".chat-input-area") || element?.matches?.(".chat-input-area")) scheduleEnsureToolbar();
+}
+
+function findMessageRecord(value, seen = new WeakSet(), depth = 0) {
+  if (!value || typeof value !== "object" || seen.has(value) || depth > 5 || value instanceof Node) return null;
+  if (Array.isArray(value.elements) && (value.msgId || value.chatType !== undefined)) return value;
+  seen.add(value);
+  for (const key of ["msgRecord", "message", "data", "record", "props", "ctx", "proxy", "vnode"]) {
+    const result = findMessageRecord(value[key], seen, depth + 1);
+    if (result) return result;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value.slice(0, 80)) {
+      const result = findMessageRecord(item, seen, depth + 1);
+      if (result) return result;
+    }
+  }
+  return null;
+}
+
+function clearPendingImageContext() {
+  pendingImageContext = null;
+  clearTimeout(pendingContextTimer);
+  pendingContextTimer = null;
+}
+
+function captureContextImage(event) {
+  clearPendingImageContext();
+  const target = event.target instanceof Element ? event.target : null;
+  const imageElement = target?.closest?.(".image-content,.image.pic-element,.pic-element,.market-face-element");
+  const message = imageElement?.closest?.(".message");
+  if (!message) return;
+  const pathElements = (typeof event.composedPath === "function" ? event.composedPath() : [])
+    .filter((node) => node instanceof Element)
+    .slice(0, 20);
+  if (!pathElements.includes(message)) pathElements.push(message);
+  const components = pathElements.flatMap((element) => [
+    ...(Array.isArray(element.__VUE__) ? element.__VUE__ : []),
+    element.__vueParentComponent,
+    element.__vue_app__?._instance,
+  ]).filter(Boolean);
+  let record = null;
+  for (const component of components) {
+    record = findMessageRecord(component);
+    if (record) break;
+  }
+  const elements = record?.elements || [];
+  const image = elements.find((element) => element?.picElement || element?.marketFaceElement);
+  const sourcePath =
+    image?.picElement?.sourcePath ||
+    image?.picElement?.originalPath ||
+    image?.picElement?.thumbPath ||
+    image?.marketFaceElement?.dynamicFacePath ||
+    image?.marketFaceElement?.staticFacePath ||
+    "";
+  if (!sourcePath) return;
+  pendingImageContext = {
+    sourcePath,
+    capturedAt: performance.now(),
+    clientX: event.clientX,
+    clientY: event.clientY,
+    msgId: record?.msgId || "",
+  };
+  pendingContextTimer = setTimeout(clearPendingImageContext, CONTEXT_LIFETIME_MS);
+  log("menu.imageCaptured", { path: sourcePath, msgId: pendingImageContext.msgId });
+}
+
+function getMenuText(item) {
+  return String(item.querySelector?.(".q-context-menu-item__text")?.textContent || item.textContent || "").trim();
+}
+
+function isMessageContextMenu(menu) {
+  return Array.from(menu.querySelectorAll(".q-context-menu-item"))
+    .map(getMenuText)
+    .some((text) => MESSAGE_MENU_LABELS.has(text));
+}
+
+function isMenuNearContext(menu, context) {
+  const rect = menu.getBoundingClientRect();
+  if (!rect.width || !rect.height) return true;
+  const tolerance = 180;
+  return context.clientX >= rect.left - tolerance && context.clientX <= rect.right + tolerance
+    && context.clientY >= rect.top - tolerance && context.clientY <= rect.bottom + tolerance;
+}
+
+function getMenuSourceItem(menu) {
+  const items = Array.from(menu.children).filter((item) =>
+    item.classList?.contains("q-context-menu-item")
+    && !item.matches('[data-emorepo-action="import"]')
+    && !item.classList.contains("lite-tools-context-menu-item")
+    && item.getAttribute("disabled") !== "true");
+  return items.find((item) => !item.style?.getPropertyValue("color")) || items[0]
+    || menu.querySelector('.q-context-menu-item:not(.lite-tools-context-menu-item,[data-emorepo-action="import"],[disabled="true"])');
+}
+
+function positionImportMenuItem(menu, item) {
+  const plusOne = Array.from(menu.children).find((candidate) => getMenuText(candidate) === "+1");
+  if (plusOne) {
+    if (item.previousElementSibling !== plusOne) plusOne.insertAdjacentElement("afterend", item);
+  } else if (item.parentElement !== menu) {
+    menu.appendChild(item);
+  }
+  return Boolean(plusOne);
+}
+
+function installImportMenu(menu) {
+  const existing = menu.querySelector('[data-emorepo-action="import"]');
+  if (existing) {
+    positionImportMenuItem(menu, existing);
+    return true;
+  }
+  let context = menuImageContexts.get(menu);
+  if (!context) {
+    if (!pendingImageContext || performance.now() - pendingImageContext.capturedAt > CONTEXT_LIFETIME_MS) {
+      clearPendingImageContext();
+      return false;
+    }
+    if (!isMessageContextMenu(menu) || !isMenuNearContext(menu, pendingImageContext)) return false;
+    context = pendingImageContext;
+    menuImageContexts.set(menu, context);
+    clearPendingImageContext();
+  }
+  const sourceItem = getMenuSourceItem(menu);
+  if (!sourceItem) return false;
+  const item = sourceItem.cloneNode(true);
+  item.dataset.emorepoAction = "import";
+  item.classList.add("emorepo-ll-menu-item");
+  item.removeAttribute("disabled");
+  item.style?.removeProperty("color");
+  const text = item.querySelector(".q-context-menu-item__text");
+  if (text) text.textContent = "添加到 EmoRepo";
+  else item.textContent = "添加到 EmoRepo";
+  const icon = item.querySelector(".q-icon");
+  if (icon) icon.innerHTML = LOCAL_EMOTICON_ICON;
+  const sourcePath = context.sourcePath;
+  item.addEventListener("click", (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    menu.remove();
+    showImportPicker(sourcePath);
+  });
+  menu.appendChild(item);
+  const afterPlusOne = positionImportMenuItem(menu, item);
+  log("menu.inserted", { afterPlusOne, msgId: context.msgId });
+  return true;
+}
+
+async function showImportPicker(sourcePath) {
+  document.querySelector(".emorepo-ll-picker-backdrop")?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.className = "emorepo-ll-picker-backdrop";
+  backdrop.innerHTML = '<section class="emorepo-ll-picker"><header><span>添加到 EmoRepo</span><button type="button">×</button></header><div class="er-picker-list"></div><div class="er-picker-status">正在读取表情包…</div></section>';
+  const picker = backdrop.querySelector(".emorepo-ll-picker");
+  const list = backdrop.querySelector(".er-picker-list");
+  const status = backdrop.querySelector(".er-picker-status");
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("mousedown", (event) => {
+    if (event.target === backdrop) close();
+  });
+  backdrop.querySelector("header button").addEventListener("click", close);
+  document.body.appendChild(backdrop);
+  try {
+    const current = await window.emoRepoLL.loadRepository();
+    list.textContent = "";
+    for (const pack of current.packs) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "er-picker-item";
+      button.textContent = `${pack.collapsed ? "[低频] " : ""}${pack.name}（${pack.items.length}）`;
+      button.addEventListener("click", async () => {
+        picker.querySelectorAll("button").forEach((candidate) => (candidate.disabled = true));
+        status.textContent = `正在添加到 ${pack.name}…`;
+        try {
+          const result = await window.emoRepoLL.importFile({ sourcePath, targetPack: pack.name });
+          status.textContent = result.duplicate ? "该表情已经存在。" : "添加成功。";
+          setTimeout(close, 700);
+        } catch (error) {
+          status.textContent = error?.message || String(error);
+          picker.querySelectorAll("button").forEach((candidate) => (candidate.disabled = false));
+        }
+      });
+      list.appendChild(button);
+    }
+    status.textContent = current.packs.length ? "" : "仓库中没有可写入的表情包。";
+  } catch (error) {
+    status.textContent = error?.message || String(error);
+  }
+}
+
+function observeAddedNodes() {
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        const menus = new Set([
+          node.matches?.(".q-context-menu") ? node : null,
+          node.closest?.(".q-context-menu"),
+          ...node.querySelectorAll?.(".q-context-menu") || [],
+        ].filter(Boolean));
+        menus.forEach(installImportMenu);
+        if (node.matches?.(".chat-input-area") || node.closest?.(".chat-input-area") || node.querySelector?.(".chat-input-area")) {
+          scheduleEnsureToolbar();
+        }
+      }
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+}
+
+injectStyle();
+scheduleEnsureToolbar();
+observeAddedNodes();
+document.addEventListener("contextmenu", captureContextImage, true);
+document.addEventListener("pointerdown", (event) => {
+  if (event.button !== 2) clearPendingImageContext();
+  if (event.button === 0) closePanelFromOutside(event);
+}, true);
+document.addEventListener("focusin", closePanelFromOutside, true);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && panel?.dataset.open === "true") closePanel();
+}, true);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) closePanel();
+});
+window.addEventListener("blur", closePanel);
+window.addEventListener("resize", () => {
+  if (panel?.dataset.open === "true") {
+    hideEmoticonPreview();
+    updatePanelGeometry();
+  }
+});
+globalThis.navigation?.addEventListener?.("navigatesuccess", handleNavigationSuccess);
+window.emoRepoLL?.onConfigChanged?.((value) => {
+  config = value;
+  snapshot = null;
+});
+window.emoRepoLL?.onRepositoryChanged?.(() => {
+  snapshot = null;
+  if (panel?.dataset.open === "true") refreshPanel();
+});
+
+export { onSettingWindowCreated, onVueComponentMount };
