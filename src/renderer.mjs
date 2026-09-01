@@ -39,6 +39,7 @@ let suppressItemClick = false;
 let editSaveInFlight = false;
 const pendingReorderPackages = new Set();
 let transparentDragImage = null;
+let importPickerEscapePending = false;
 
 function log(type, payload = {}) {
   console.log(`[EmoRepo-ll][${type}]`, payload);
@@ -142,13 +143,23 @@ function injectStyle() {
     .emorepo-ll-settings .er-message[data-kind="error"] { color: var(--error_standard, #d1242f); }
     body.q-theme-tokens-dark .emorepo-ll-settings { --er-control-bg: var(--bg_top_light, #292b2f); --er-panel-bg: var(--fill_light_primary, #232529); --er-border: var(--border_dark, rgb(255 255 255 / 15%)); color-scheme: dark; }
     .emorepo-ll-picker-backdrop { position: fixed; inset: 0; z-index: 10040; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
-    .emorepo-ll-picker { width: min(440px, calc(100vw - 32px)); max-height: min(580px, calc(100vh - 48px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 14px; background: var(--bg_bottom_standard, var(--bg_top_standard, #fff)); color: var(--text_primary, #111); box-shadow: 0 18px 54px rgb(0 0 0 / 35%); }
-    .emorepo-ll-picker header { display: flex; align-items: center; gap: 8px; padding: 14px 16px; font-weight: 600; }
+    .emorepo-ll-picker { width: min(440px, calc(100vw - 32px)); max-height: min(580px, calc(100vh - 48px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 14px; background: var(--bg_bottom_standard, var(--bg_top_standard, #fff)); color: var(--text_primary, #111); box-shadow: 0 18px 54px rgb(0 0 0 / 35%); color-scheme: light dark; }
+    .emorepo-ll-picker header { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 14px 16px; font-weight: 600; }
     .emorepo-ll-picker header button { margin-left: auto; border: 0; background: transparent; color: inherit; font-size: 20px; cursor: pointer; }
-    .emorepo-ll-picker .er-picker-list { display: grid; gap: 4px; overflow: auto; padding: 4px 10px 12px; }
-    .emorepo-ll-picker .er-picker-item { border: 0; border-radius: 8px; padding: 9px 10px; text-align: left; background: transparent; color: inherit; cursor: pointer; }
+    .emorepo-ll-picker .er-picker-source { flex: 0 0 auto; min-height: 0; display: grid; justify-items: center; padding: 0 16px 12px; }
+    .emorepo-ll-picker .er-picker-source-image { width: 100%; height: clamp(56px, 22vh, 132px); min-width: 0; min-height: 0; display: block; object-fit: contain; }
+    .emorepo-ll-picker .er-picker-source-fallback { width: 100%; height: clamp(56px, 22vh, 132px); display: grid; place-items: center; color: var(--text_secondary, currentColor); font-size: 12px; }
+    .emorepo-ll-picker .er-picker-list { flex: 1 1 auto; min-height: 0; display: grid; gap: 4px; overflow: auto; padding: 4px 10px 12px; }
+    .emorepo-ll-picker .er-picker-item { min-height: 52px; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 10px; border: 0; border-radius: 8px; padding: 5px 8px; text-align: left; background: transparent; color: inherit; cursor: pointer; }
     .emorepo-ll-picker .er-picker-item:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-    .emorepo-ll-picker .er-picker-status { padding: 8px 16px 14px; white-space: pre-wrap; }
+    .emorepo-ll-picker .er-picker-item:disabled { cursor: default; opacity: .55; }
+    .emorepo-ll-picker .er-picker-cover, .emorepo-ll-picker .er-picker-cover-fallback { width: 42px; height: 42px; display: block; border-radius: 7px; background: color-mix(in srgb, currentColor 8%, transparent); object-fit: cover; pointer-events: none; }
+    .emorepo-ll-picker .er-picker-cover-fallback { display: grid; place-items: center; color: var(--text_secondary, currentColor); font-size: 18px; }
+    .emorepo-ll-picker .er-picker-copy { min-width: 0; display: grid; gap: 2px; }
+    .emorepo-ll-picker .er-picker-name { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+    .emorepo-ll-picker .er-picker-count { color: var(--text_secondary, currentColor); font-size: 11px; }
+    .emorepo-ll-picker .er-picker-collapsed { border-radius: 999px; padding: 2px 7px; background: color-mix(in srgb, currentColor 9%, transparent); color: var(--text_secondary, currentColor); font-size: 11px; white-space: nowrap; }
+    .emorepo-ll-picker .er-picker-status { flex: 0 0 auto; padding: 8px 16px 14px; white-space: pre-wrap; }
     #${PANEL_ID} .er-context-menu { position: absolute; z-index: 8; display: none; min-width: 132px; max-width: 240px; max-height: calc(100% - 16px); overflow: auto; box-sizing: border-box; padding: 5px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 94%, transparent); box-shadow: 0 12px 32px rgb(0 0 0 / 24%); backdrop-filter: blur(18px); }
     #${PANEL_ID} .er-context-menu[data-open="true"] { display: grid; gap: 2px; }
     #${PANEL_ID} .er-context-title { overflow: hidden; padding: 5px 8px 3px; color: var(--text_secondary, currentColor); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1959,15 +1970,43 @@ function installImportMenu(menu) {
   return true;
 }
 
+function closeImportPicker(target = document.querySelector(".emorepo-ll-picker-backdrop")) {
+  target?.remove?.();
+}
+
+function handleImportPickerEscape(event) {
+  if (event.key !== "Escape") return;
+  const backdrop = document.querySelector(".emorepo-ll-picker-backdrop");
+  if (event.type === "keydown" && backdrop) {
+    importPickerEscapePending = true;
+    closeImportPicker(backdrop);
+  } else if (!importPickerEscapePending) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (event.type === "keyup") importPickerEscapePending = false;
+}
+
 async function showImportPicker(sourcePath) {
-  document.querySelector(".emorepo-ll-picker-backdrop")?.remove();
+  closeImportPicker();
   const backdrop = document.createElement("div");
   backdrop.className = "emorepo-ll-picker-backdrop";
-  backdrop.innerHTML = '<section class="emorepo-ll-picker"><header><span>添加到 EmoRepo</span><button type="button">×</button></header><div class="er-picker-list"></div><div class="er-picker-status">正在读取表情包…</div></section>';
+  backdrop.innerHTML = '<section class="emorepo-ll-picker"><header><span>添加到 EmoRepo</span><button type="button" aria-label="关闭">×</button></header><div class="er-picker-source"></div><div class="er-picker-list"></div><div class="er-picker-status">正在读取表情包…</div></section>';
   const picker = backdrop.querySelector(".emorepo-ll-picker");
+  const source = backdrop.querySelector(".er-picker-source");
   const list = backdrop.querySelector(".er-picker-list");
   const status = backdrop.querySelector(".er-picker-status");
-  const close = () => backdrop.remove();
+  const sourceImage = document.createElement("img");
+  sourceImage.className = "er-picker-source-image";
+  sourceImage.src = toLocalUrl(sourcePath);
+  sourceImage.alt = "图片预览";
+  sourceImage.addEventListener("error", () => {
+    const fallback = document.createElement("span");
+    fallback.className = "er-picker-source-fallback";
+    fallback.textContent = "无法预览";
+    sourceImage.replaceWith(fallback);
+  }, { once: true });
+  source.appendChild(sourceImage);
+  const close = () => closeImportPicker(backdrop);
   backdrop.addEventListener("mousedown", (event) => {
     if (event.target === backdrop) close();
   });
@@ -1980,7 +2019,40 @@ async function showImportPicker(sourcePath) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "er-picker-item";
-      button.textContent = `${pack.collapsed ? "[折叠] " : ""}${pack.name}（${pack.items.length}）`;
+      let cover;
+      if (pack.icon) {
+        cover = document.createElement("img");
+        cover.className = "er-picker-cover";
+        cover.src = toLocalUrl(pack.icon);
+        cover.alt = "";
+        cover.loading = "lazy";
+        cover.addEventListener("error", () => {
+          const fallback = document.createElement("span");
+          fallback.className = "er-picker-cover-fallback";
+          fallback.textContent = "☺";
+          cover.replaceWith(fallback);
+        }, { once: true });
+      } else {
+        cover = document.createElement("span");
+        cover.className = "er-picker-cover-fallback";
+        cover.textContent = "☺";
+      }
+      const copy = document.createElement("span");
+      copy.className = "er-picker-copy";
+      const name = document.createElement("span");
+      name.className = "er-picker-name";
+      name.textContent = pack.name;
+      const count = document.createElement("span");
+      count.className = "er-picker-count";
+      count.textContent = `${pack.items.length} 个表情`;
+      copy.append(name, count);
+      button.append(cover, copy);
+      if (pack.collapsed) {
+        const collapsed = document.createElement("span");
+        collapsed.className = "er-picker-collapsed";
+        collapsed.textContent = "折叠";
+        button.appendChild(collapsed);
+      }
       button.addEventListener("click", async () => {
         picker.querySelectorAll("button").forEach((candidate) => (candidate.disabled = true));
         status.textContent = `正在添加到 ${pack.name}…`;
@@ -2024,6 +2096,9 @@ function observeAddedNodes() {
 injectStyle();
 scheduleEnsureToolbar();
 observeAddedNodes();
+window.addEventListener("keydown", handleImportPickerEscape, true);
+window.addEventListener("keyup", handleImportPickerEscape, true);
+window.addEventListener("blur", () => { importPickerEscapePending = false; });
 document.addEventListener("contextmenu", captureContextImage, true);
 document.addEventListener("pointerdown", (event) => {
   if (event.button !== 2) clearPendingImageContext();
