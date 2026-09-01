@@ -1,6 +1,11 @@
+import { selectRecentlyAddedItems } from "./core/recently-added.mjs";
+
 const TOOLBAR_ID = "emorepo-ll-toolbar-button";
 const PANEL_ID = "emorepo-ll-panel";
 const STYLE_ID = "emorepo-ll-style";
+const RECENT_GROUP_ID = "__recent__";
+const RECENTLY_ADDED_GROUP_ID = "__recently_added__";
+const RECENTLY_ADDED_LIMIT = 20;
 const toolbarSelectors = [
   "#func-bar-shortcuts-left",
   ".chat-func-bar .func-bar:first-child",
@@ -17,7 +22,7 @@ let config = null;
 let snapshot = null;
 let panel = null;
 let toolbarButton = null;
-let activePackName = "__recent__";
+let activePackName = RECENT_GROUP_ID;
 let ensureScheduled = false;
 let activePackSyncTimer = null;
 let pendingImageContext = null;
@@ -75,7 +80,7 @@ function injectStyle() {
     #${PANEL_ID} .er-content { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; scroll-behavior: smooth; }
     #${PANEL_ID} .er-sidebar { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); }
     #${PANEL_ID} .er-rail-fixed:empty { display: none; }
-    #${PANEL_ID} .er-recent-slot { padding: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+    #${PANEL_ID} .er-recent-slot { display: grid; grid-auto-rows: 54px; gap: 1px; box-sizing: border-box; padding: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
     #${PANEL_ID} .er-collapsed-slot { padding: 0; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
     #${PANEL_ID} .er-tabs { min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 1px; padding: 0; overflow-x: hidden; overflow-y: auto; }
     #${PANEL_ID} .er-tab, #${PANEL_ID} .er-collapsed-toggle { position: relative; width: 100%; min-height: 54px; flex: 0 0 auto; border: 0; border-radius: 7px; padding: 0; overflow: hidden; background: transparent; color: inherit; cursor: pointer; }
@@ -100,10 +105,11 @@ function injectStyle() {
     #${PANEL_ID} .er-item[data-drop-position]::before { content: ""; position: absolute; z-index: 3; top: 6px; bottom: 6px; width: 3px; border-radius: 3px; background: var(--brand_standard, #0099ff); box-shadow: 0 0 0 1px color-mix(in srgb, var(--background-color-cb, #fff) 72%, transparent); }
     #${PANEL_ID} .er-item[data-drop-position="before"]::before { left: -3px; }
     #${PANEL_ID} .er-item[data-drop-position="after"]::before { right: -3px; }
-    #${PANEL_ID}[data-multi-select="true"] .er-item[data-recent="true"] { cursor: default; opacity: .55; }
+    #${PANEL_ID}[data-multi-select="true"] .er-item[data-virtual="true"] { cursor: default; opacity: .55; }
     #${PANEL_ID} .er-item img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-drag: none; }
     #${PANEL_ID}[data-compact="true"] .er-panel-body { grid-template-columns: minmax(0, 1fr) 50px; }
     #${PANEL_ID}[data-compact="true"] .er-tab, #${PANEL_ID}[data-compact="true"] .er-collapsed-toggle { min-height: 48px; }
+    #${PANEL_ID}[data-compact="true"] .er-recent-slot { grid-auto-rows: 48px; }
     #${PANEL_ID}[data-compact="true"] .er-tab-image, #${PANEL_ID}[data-compact="true"] .er-tab-fallback { width: 42px; height: 42px; }
     #${PANEL_ID}[data-compact="true"] .er-collapsed-icon { height: 34px; }
     .emorepo-ll-emoticon-preview { position: absolute; z-index: 10030; display: flex; align-items: center; justify-content: center; width: 220px; height: 220px; box-sizing: border-box; padding: 12px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: scale(.96); transition: opacity 120ms ease, transform 120ms ease; }
@@ -468,24 +474,47 @@ function chooseValidActivePack() {
   const names = new Set(snapshot.packs
     .filter((pack) => !pack.collapsed || collapsedExpanded)
     .map((pack) => pack.name));
-  if (activePackName === "__recent__" && snapshot.recent.items.length) return;
+  const virtualGroups = getVirtualGroups();
+  virtualGroups.forEach((group) => names.add(group.id));
   if (names.has(activePackName)) return;
   const firstNormal = snapshot.packs.find((pack) => !pack.collapsed);
   const firstCollapsed = collapsedExpanded ? snapshot.packs.find((pack) => pack.collapsed) : null;
-  activePackName = snapshot.recent.items.length ? "__recent__" : firstNormal?.name || firstCollapsed?.name || "";
+  activePackName = virtualGroups[0]?.id || firstNormal?.name || firstCollapsed?.name || "";
 }
 
 function getRecentGroup() {
   return snapshot.recent.items.length
     ? {
-      id: "__recent__",
+      id: RECENT_GROUP_ID,
       name: "最近使用",
       railName: "最近",
       icon: snapshot.recent.items[0]?.path || "",
       items: snapshot.recent.items,
-      recent: true,
+      virtual: true,
     }
     : null;
+}
+
+function getRecentlyAddedGroup() {
+  const items = selectRecentlyAddedItems(snapshot, RECENTLY_ADDED_LIMIT);
+  return items.length
+    ? {
+      id: RECENTLY_ADDED_GROUP_ID,
+      name: "最近添加",
+      railName: "新增",
+      icon: items[0]?.path || "",
+      items,
+      virtual: true,
+    }
+    : null;
+}
+
+function getVirtualGroups() {
+  return [getRecentGroup(), getRecentlyAddedGroup()].filter(Boolean);
+}
+
+function isVirtualGroupId(packName) {
+  return packName === RECENT_GROUP_ID || packName === RECENTLY_ADDED_GROUP_ID;
 }
 
 function packToGroup(pack) {
@@ -497,18 +526,18 @@ function packToGroup(pack) {
     railName: pack.name,
     icon: pack.icon,
     items: draftOrder ? draftOrder.map((md5) => itemsByMd5.get(md5)).filter(Boolean) : pack.items,
-    recent: false,
+    virtual: false,
     collapsed: pack.collapsed === true,
   };
 }
 
 function getPanelGroups() {
-  const recent = getRecentGroup();
+  const virtual = getVirtualGroups();
   const normal = snapshot.packs.filter((pack) => !pack.collapsed).map(packToGroup);
   const collapsed = collapsedExpanded
     ? snapshot.packs.filter((pack) => pack.collapsed).map(packToGroup)
     : [];
-  return [...(recent ? [recent] : []), ...normal, ...collapsed];
+  return [...virtual, ...normal, ...collapsed];
 }
 
 function createCollapsedToggle(count) {
@@ -533,8 +562,8 @@ function renderPanel({ jumpToActive = true } = {}) {
   const collapsedSlot = panel.querySelector(".er-collapsed-slot");
   const content = panel.querySelector(".er-content");
   const groups = getPanelGroups();
-  const recent = groups.find((group) => group.recent);
-  const normalGroups = groups.filter((group) => !group.recent && !group.collapsed);
+  const virtualGroups = groups.filter((group) => group.virtual);
+  const normalGroups = groups.filter((group) => !group.virtual && !group.collapsed);
   const collapsedGroups = groups.filter((group) => group.collapsed);
   const collapsedCount = snapshot.packs.filter((pack) => pack.collapsed).length;
   const tabFragment = document.createDocumentFragment();
@@ -544,7 +573,7 @@ function renderPanel({ jumpToActive = true } = {}) {
   recentSlot.textContent = "";
   collapsedSlot.textContent = "";
   content.textContent = "";
-  if (recent) recentSlot.appendChild(createTab(recent.id, recent.railName, recent.icon));
+  virtualGroups.forEach((group) => recentSlot.appendChild(createTab(group.id, group.railName, group.icon)));
   normalGroups.forEach((group) => {
     tabFragment.appendChild(createTab(group.id, group.railName, group.icon));
   });
@@ -577,7 +606,7 @@ function toggleCollapsedGroups() {
   collapsedExpanded = !collapsedExpanded;
   if (!collapsedExpanded) {
     const lastNormal = snapshot.packs.filter((pack) => !pack.collapsed).at(-1);
-    activePackName = lastNormal?.name || (snapshot.recent.items.length ? "__recent__" : "");
+    activePackName = lastNormal?.name || getVirtualGroups()[0]?.id || "";
   }
   chooseValidActivePack();
   renderPanel({ jumpToActive: false });
@@ -631,7 +660,7 @@ function createFolder(group) {
   const grid = document.createElement("div");
   grid.className = "er-grid";
   grid.style.setProperty("--emorepo-columns", String(config?.columns || 4));
-  group.items.forEach((item) => grid.appendChild(createItem(item, group.recent ? item.package : group.id, group.recent)));
+  group.items.forEach((item) => grid.appendChild(createItem(item, group.virtual ? item.package : group.id, group.virtual)));
   if (!grid.childElementCount) {
     const empty = document.createElement("div");
     empty.className = "er-status";
@@ -641,7 +670,7 @@ function createFolder(group) {
   return section;
 }
 
-function createItem(item, packageName, recent = false) {
+function createItem(item, packageName, virtual = false) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "er-item";
@@ -650,9 +679,9 @@ function createItem(item, packageName, recent = false) {
   button.dataset.package = packageName;
   button.dataset.name = item.name;
   button.dataset.md5 = item.md5;
-  button.dataset.recent = String(recent);
-  button.dataset.selected = String(!recent && selectedItems.has(getSelectionKey(packageName, item.name)));
-  button.draggable = multiSelectMode && !recent;
+  button.dataset.virtual = String(virtual);
+  button.dataset.selected = String(!virtual && selectedItems.has(getSelectionKey(packageName, item.name)));
+  button.draggable = multiSelectMode && !virtual;
   const image = document.createElement("img");
   image.loading = "lazy";
   image.src = toLocalUrl(item.path);
@@ -697,7 +726,7 @@ function renderDefaultContextMenu() {
       contextButton("复制", "copy"),
       contextButton("打开文件夹", "open-item-folder"),
     );
-    if (!contextTarget.recent) {
+    if (!contextTarget.virtual) {
       const separator = document.createElement("div");
       separator.className = "er-context-separator";
       menu.append(
@@ -745,7 +774,7 @@ function handlePanelContextMenu(event) {
   const item = event.target.closest?.(".er-item");
   const packElement = event.target.closest?.(".er-tab, .er-folder-title");
   const packageName = packElement?.closest?.("[data-pack]")?.dataset?.pack || packElement?.dataset?.pack;
-  if (!item && (!packageName || packageName === "__recent__")) return;
+  if (!item && (!packageName || isVirtualGroupId(packageName))) return;
   if (item && multiSelectMode) {
     event.preventDefault();
     event.stopPropagation();
@@ -761,7 +790,7 @@ function handlePanelContextMenu(event) {
     package: item.dataset.package,
     name: item.dataset.name,
     md5: item.dataset.md5,
-    recent: item.dataset.recent === "true",
+    virtual: item.dataset.virtual === "true",
   } : { type: "pack", package: packageName };
   renderDefaultContextMenu();
 }
@@ -962,7 +991,7 @@ function updateActivePackTitle() {
   if (!panel?.isConnected) return;
   const folder = Array.from(panel.querySelectorAll(".er-folder")).find((candidate) => candidate.dataset.pack === activePackName);
   const name = folder?.querySelector(".er-folder-title > span")?.textContent || "本地表情";
-  panel.querySelector(".er-pack-title").textContent = multiSelectMode && activePackName !== "__recent__"
+  panel.querySelector(".er-pack-title").textContent = multiSelectMode && !isVirtualGroupId(activePackName)
     ? `同包拖动排序 · ${name}`
     : name;
 }
@@ -1014,7 +1043,7 @@ function updateMultiSelectUi() {
     toggleButton.disabled = editSaveInFlight;
   }
   panel.querySelectorAll(".er-item").forEach((item) => {
-    const selectable = item.dataset.recent !== "true";
+    const selectable = item.dataset.virtual !== "true";
     item.dataset.selected = String(selectable && selectedItems.has(getSelectionKey(item.dataset.package, item.dataset.name)));
     item.draggable = multiSelectMode && selectable && !editSaveInFlight;
     item.title = multiSelectMode && selectable ? `拖动调整同一表情包内顺序；点击选择：${item.dataset.name}` : item.dataset.name;
@@ -1070,7 +1099,7 @@ function toggleMultiSelectMode(event) {
 }
 
 function toggleSelectedItem(item) {
-  if (item.dataset.recent === "true") return;
+  if (item.dataset.virtual === "true") return;
   const identity = { package: item.dataset.package, name: item.dataset.name };
   const key = getSelectionKey(identity.package, identity.name);
   if (selectedItems.has(key)) selectedItems.delete(key);
@@ -1080,7 +1109,7 @@ function toggleSelectedItem(item) {
 
 function handleItemDragStart(event) {
   const item = event.target.closest?.(".er-item");
-  if (!item || !multiSelectMode || item.dataset.recent === "true" || editSaveInFlight) {
+  if (!item || !multiSelectMode || item.dataset.virtual === "true" || editSaveInFlight) {
     event.preventDefault();
     return;
   }
@@ -1119,7 +1148,7 @@ function handleItemDragOver(event) {
   if (!dragState || editSaveInFlight) return;
   autoScrollDuringDrag(event);
   const target = event.target.closest?.(".er-item");
-  if (!target || target === dragState.item || target.dataset.recent === "true" || target.dataset.package !== dragState.package) {
+  if (!target || target === dragState.item || target.dataset.virtual === "true" || target.dataset.package !== dragState.package) {
     clearDropIndicators();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
     return;
@@ -1332,7 +1361,7 @@ async function handleContextMenuClick(event) {
       danger: true,
       onConfirm: async () => {
         await window.emoRepoLL.deletePack({ package: target.package });
-        activePackName = "__recent__";
+        activePackName = "";
         showToast("表情包已删除");
         await refreshPanel();
       },
@@ -1386,7 +1415,7 @@ function setActivePack(packName, { scrollRail = true } = {}) {
     tab.dataset.active = String(tab.dataset.pack === packName);
   });
   updateActivePackTitle();
-  const railItem = Array.from(panel.querySelectorAll(".er-tab")).find((tab) => tab.dataset.pack === packName);
+  const railItem = Array.from(panel.querySelectorAll(".er-tabs > .er-tab")).find((tab) => tab.dataset.pack === packName);
   if (scrollRail) railItem?.scrollIntoView?.({ block: "nearest" });
 }
 
