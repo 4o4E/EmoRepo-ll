@@ -13,6 +13,7 @@ import {
   recordRecentUse,
   renamePack,
   reorderEmoticons,
+  reorderPacks,
   setPackCollapsed,
   setPackIcon,
 } from "../src/core/repository.mjs";
@@ -193,6 +194,34 @@ test("reorders complete JSONL records by md5 without changing record fields", ()
       /must contain every emoticon exactly once/u,
     );
     assert.equal(readFileSync(join(root, "pack", "index.jsonl"), "utf8"), stableIndex);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reorders complete pack records and preserves collapsed fields", () => {
+  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-pack-order-"));
+  try {
+    createPack(root, "one", "");
+    createPack(root, "two", "");
+    createPack(root, "three", "");
+    writeFileSync(
+      join(root, "index.jsonl"),
+      '{"name":"one"}\n{"name":"two","collapsed":true}\n{"name":"three"}\n',
+      "utf8",
+    );
+
+    assert.deepEqual(reorderPacks(root, ["three", "two", "one"]).packOrder, ["three", "two", "one"]);
+    assert.equal(
+      readFileSync(join(root, "index.jsonl"), "utf8"),
+      '{"name":"three"}\n{"name":"two","collapsed":true}\n{"name":"one"}\n',
+    );
+    assert.deepEqual(loadRepositorySnapshot(root).packOrder, ["three", "two", "one"]);
+    const stableIndex = readFileSync(join(root, "index.jsonl"), "utf8");
+    assert.throws(() => reorderPacks(root, ["three", "one"]), /every pack exactly once/u);
+    assert.throws(() => reorderPacks(root, ["three", "one", "outside"]), /every pack exactly once/u);
+    assert.throws(() => reorderPacks(root, ["three", "one", "one"]), /every pack exactly once/u);
+    assert.equal(readFileSync(join(root, "index.jsonl"), "utf8"), stableIndex);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

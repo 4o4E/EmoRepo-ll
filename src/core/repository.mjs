@@ -310,6 +310,7 @@ export function loadRepositorySnapshot(repositoryPath) {
     root,
     rootIndexPath,
     rootIndexPresent,
+    packOrder: rootRecords.map((record) => record.name),
     packs,
     recent,
     counts: {
@@ -443,6 +444,23 @@ export function reorderEmoticons(repositoryPath, packageName, md5Order) {
   const byMd5 = new Map(records.map((record) => [record.md5, record]));
   writePackRecords(pack.path, md5Order.map((md5) => byMd5.get(md5)));
   return { success: true, package: pack.name, md5Order: [...md5Order] };
+}
+
+export function reorderPacks(repositoryPath, packOrder) {
+  const root = resolve(repositoryPath);
+  loadRepositorySnapshot(root);
+  const records = getRootRecords(root);
+  if (!Array.isArray(packOrder)) protocolFail("pack reorder list must be an array");
+  const safeOrder = packOrder.map((name, index) => requireSafePackName(name, `pack reorder item ${index + 1}`));
+  const uniqueOrder = new Set(safeOrder);
+  const currentNames = new Set(records.map((record) => record.name));
+  const exactOrder = safeOrder.length === records.length
+    && uniqueOrder.size === safeOrder.length
+    && safeOrder.every((name) => currentNames.has(name));
+  if (!exactOrder) protocolFail("pack reorder list must contain every pack exactly once");
+  const byName = new Map(records.map((record) => [record.name, record]));
+  writeRootRecords(root, safeOrder.map((name) => byName.get(name)));
+  return { success: true, packOrder: [...safeOrder] };
 }
 
 export function createPack(repositoryPath, packageName) {

@@ -39,10 +39,19 @@ let multiSelectMode = false;
 const selectedItems = new Map();
 const editOriginalOrders = new Map();
 const editDraftOrders = new Map();
+let editOriginalPackOrder = [];
+let editDraftPackOrder = [];
+let editPreviousActivePackName = "";
 let dragState = null;
 let suppressItemClick = false;
+let packDragState = null;
+let suppressTabClick = false;
 let editSaveInFlight = false;
 const pendingReorderPackages = new Set();
+let internalRepositoryMutationReason = "";
+let pendingJumpPackName = "";
+let pendingJumpUntil = 0;
+let pendingJumpScrollTop = 0;
 let transparentDragImage = null;
 let importPickerEscapePending = false;
 
@@ -76,6 +85,7 @@ function injectStyle() {
     #${PANEL_ID} .er-edit-count { flex: 0 0 auto; color: var(--text_secondary, currentColor); font-size: 11px; white-space: nowrap; }
     #${PANEL_ID} [hidden] { display: none !important; }
     #${PANEL_ID}[data-multi-select="true"] .er-sync { display: none; }
+    #${PANEL_ID}[data-multi-select="true"] [data-virtual="true"] { display: none !important; }
     #${PANEL_ID} .er-panel-body { display: grid; grid-template-columns: minmax(0, 1fr) 56px; min-height: 0; }
     #${PANEL_ID} .er-content { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; scroll-behavior: smooth; }
     #${PANEL_ID} .er-sidebar { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); }
@@ -84,6 +94,8 @@ function injectStyle() {
     #${PANEL_ID} .er-collapsed-slot { padding: 0; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
     #${PANEL_ID} .er-tabs { min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 1px; padding: 0; overflow-x: hidden; overflow-y: auto; }
     #${PANEL_ID} .er-tab, #${PANEL_ID} .er-collapsed-toggle { position: relative; width: 100%; min-height: 54px; flex: 0 0 auto; border: 0; border-radius: 7px; padding: 0; overflow: hidden; background: transparent; color: inherit; cursor: pointer; }
+    #${PANEL_ID}[data-multi-select="true"] .er-tabs > .er-tab { touch-action: none; user-select: none; -webkit-user-select: none; }
+    #${PANEL_ID} .er-tab[data-dragging="true"] { opacity: .4; outline: 2px dashed var(--brand_standard, #0099ff); outline-offset: -2px; }
     #${PANEL_ID} .er-tab:hover, #${PANEL_ID} .er-tab[data-active="true"], #${PANEL_ID} .er-collapsed-toggle:hover, #${PANEL_ID} .er-collapsed-toggle[data-expanded="true"] { background: color-mix(in srgb, currentColor 11%, transparent); }
     #${PANEL_ID} .er-tabs > .er-collapsed-toggle[data-expanded="true"] { position: sticky; top: 0; bottom: 0; z-index: 3; background: var(--background-color-cb, var(--bg_top_standard, #fff)); box-shadow: 0 -1px 0 color-mix(in srgb, currentColor 12%, transparent), 0 1px 0 color-mix(in srgb, currentColor 12%, transparent); }
     #${PANEL_ID} .er-tab[data-active="true"]::before { content: ""; position: absolute; left: 0; top: 12px; width: 3px; height: 30px; border-radius: 9px; background: var(--brand_standard, #0099ff); }
@@ -306,8 +318,15 @@ function createPanel() {
   panel.addEventListener("dragover", handleItemDragOver);
   panel.addEventListener("drop", handleItemDrop);
   panel.addEventListener("dragend", handleItemDragEnd);
+  panel.addEventListener("pointerdown", handlePackPointerDown);
+  panel.addEventListener("pointermove", handlePackPointerMove);
+  panel.addEventListener("pointerup", handlePackPointerEnd);
+  panel.addEventListener("pointercancel", handlePackPointerEnd);
   panel.querySelector(".er-context-menu").addEventListener("click", handleContextMenuClick);
-  panel.querySelector(".er-content").addEventListener("scroll", handlePanelScroll, { passive: true });
+  const content = panel.querySelector(".er-content");
+  content.addEventListener("scroll", handlePanelScroll, { passive: true });
+  content.addEventListener("wheel", clearPendingPackJump, { passive: true });
+  content.addEventListener("pointerdown", clearPendingPackJump, { passive: true });
   host.appendChild(panel);
   return panel;
 }
@@ -424,9 +443,13 @@ function closePanel() {
   selectedItems.clear();
   editOriginalOrders.clear();
   editDraftOrders.clear();
+  editOriginalPackOrder = [];
+  editDraftPackOrder = [];
+  editPreviousActivePackName = "";
   editSaveInFlight = false;
   pendingReorderPackages.clear();
   clearItemDragState();
+  clearPackDragState();
   updateMultiSelectUi();
 }
 
@@ -472,9 +495,9 @@ async function refreshPanel() {
 
 function chooseValidActivePack() {
   const names = new Set(snapshot.packs
-    .filter((pack) => !pack.collapsed || collapsedExpanded)
+    .filter((pack) => multiSelectMode || !pack.collapsed || collapsedExpanded)
     .map((pack) => pack.name));
-  const virtualGroups = getVirtualGroups();
+  const virtualGroups = multiSelectMode ? [] : getVirtualGroups();
   virtualGroups.forEach((group) => names.add(group.id));
   if (names.has(activePackName)) return;
   const firstNormal = snapshot.packs.find((pack) => !pack.collapsed);
@@ -531,11 +554,19 @@ function packToGroup(pack) {
   };
 }
 
+function getOrderedSnapshotPacks() {
+  if (!multiSelectMode || !editDraftPackOrder.length) return snapshot.packs;
+  const byName = new Map(snapshot.packs.map((pack) => [pack.name, pack]));
+  return editDraftPackOrder.map((name) => byName.get(name)).filter(Boolean);
+}
+
 function getPanelGroups() {
+  const packs = getOrderedSnapshotPacks();
+  if (multiSelectMode) return packs.map(packToGroup);
   const virtual = getVirtualGroups();
-  const normal = snapshot.packs.filter((pack) => !pack.collapsed).map(packToGroup);
+  const normal = packs.filter((pack) => !pack.collapsed).map(packToGroup);
   const collapsed = collapsedExpanded
-    ? snapshot.packs.filter((pack) => pack.collapsed).map(packToGroup)
+    ? packs.filter((pack) => pack.collapsed).map(packToGroup)
     : [];
   return [...virtual, ...normal, ...collapsed];
 }
@@ -574,17 +605,21 @@ function renderPanel({ jumpToActive = true } = {}) {
   collapsedSlot.textContent = "";
   content.textContent = "";
   virtualGroups.forEach((group) => recentSlot.appendChild(createTab(group.id, group.railName, group.icon)));
-  normalGroups.forEach((group) => {
-    tabFragment.appendChild(createTab(group.id, group.railName, group.icon));
-  });
-  if (collapsedExpanded && collapsedCount) tabFragment.appendChild(createCollapsedToggle(collapsedCount));
-  collapsedGroups.forEach((group) => {
-    tabFragment.appendChild(createTab(group.id, group.railName, group.icon));
-  });
+  if (multiSelectMode) {
+    groups.forEach((group) => tabFragment.appendChild(createTab(group.id, group.railName, group.icon, group.collapsed)));
+  } else {
+    normalGroups.forEach((group) => {
+      tabFragment.appendChild(createTab(group.id, group.railName, group.icon, false));
+    });
+    if (collapsedExpanded && collapsedCount) tabFragment.appendChild(createCollapsedToggle(collapsedCount));
+    collapsedGroups.forEach((group) => {
+      tabFragment.appendChild(createTab(group.id, group.railName, group.icon, true));
+    });
+  }
   groups.forEach((group) => folderFragment.appendChild(createFolder(group)));
   tabs.appendChild(tabFragment);
   content.appendChild(folderFragment);
-  if (collapsedCount && !collapsedExpanded) collapsedSlot.appendChild(createCollapsedToggle(collapsedCount));
+  if (!multiSelectMode && collapsedCount && !collapsedExpanded) collapsedSlot.appendChild(createCollapsedToggle(collapsedCount));
   if (!groups.length) {
     const empty = document.createElement("div");
     empty.className = "er-status";
@@ -619,11 +654,13 @@ function toggleCollapsedGroups() {
   else tabs.scrollTop = top;
 }
 
-function createTab(name, label, iconPath = "") {
+function createTab(name, label, iconPath = "", collapsed = false) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "er-tab";
   button.dataset.pack = name;
+  button.dataset.virtual = String(isVirtualGroupId(name));
+  button.dataset.collapsed = String(collapsed);
   button.dataset.active = String(name === activePackName);
   button.title = label;
   let icon;
@@ -649,6 +686,7 @@ function createFolder(group) {
   const section = document.createElement("section");
   section.className = "er-folder";
   section.dataset.pack = group.id;
+  section.dataset.virtual = String(group.virtual);
   const title = document.createElement("div");
   title.className = "er-folder-title";
   const name = document.createElement("span");
@@ -992,7 +1030,7 @@ function updateActivePackTitle() {
   const folder = Array.from(panel.querySelectorAll(".er-folder")).find((candidate) => candidate.dataset.pack === activePackName);
   const name = folder?.querySelector(".er-folder-title > span")?.textContent || "本地表情";
   panel.querySelector(".er-pack-title").textContent = multiSelectMode && !isVirtualGroupId(activePackName)
-    ? `同包拖动排序 · ${name}`
+    ? `表情与表情包可拖动排序 · ${name}`
     : name;
 }
 
@@ -1001,7 +1039,7 @@ function ordersEqual(left, right) {
 }
 
 function hasEditDraft() {
-  return editDraftOrders.size > 0;
+  return editDraftOrders.size > 0 || !ordersEqual(editDraftPackOrder, editOriginalPackOrder);
 }
 
 function updateMultiSelectUi() {
@@ -1019,9 +1057,10 @@ function updateMultiSelectUi() {
   const completeButton = panel.querySelector(".er-edit-complete");
   const toggleButton = panel.querySelector(".er-multi-select");
   const draftChanged = hasEditDraft();
+  const changedPackCount = editDraftOrders.size + (ordersEqual(editDraftPackOrder, editOriginalPackOrder) ? 0 : 1);
   if (countElement) {
     countElement.hidden = !multiSelectMode;
-    countElement.textContent = `已选 ${count}${draftChanged ? ` · 已改 ${editDraftOrders.size} 包` : ""}`;
+    countElement.textContent = `已选 ${count}${draftChanged ? ` · ${changedPackCount} 项待保存` : ""}`;
   }
   if (moveButton) {
     moveButton.hidden = !multiSelectMode;
@@ -1030,8 +1069,8 @@ function updateMultiSelectUi() {
   }
   if (deleteButton) {
     deleteButton.hidden = !multiSelectMode;
-    deleteButton.disabled = count === 0 || draftChanged || editSaveInFlight;
-    deleteButton.title = draftChanged ? "请先完成或取消排序" : "删除所选表情";
+    deleteButton.disabled = count === 0 || editSaveInFlight;
+    deleteButton.title = draftChanged ? "删除前会自动保存当前排序" : "删除所选表情";
   }
   if (completeButton) {
     completeButton.hidden = !multiSelectMode;
@@ -1056,14 +1095,22 @@ function clearEditSessionState() {
   selectedItems.clear();
   editOriginalOrders.clear();
   editDraftOrders.clear();
+  editOriginalPackOrder = [];
+  editDraftPackOrder = [];
   editSaveInFlight = false;
   pendingReorderPackages.clear();
   clearItemDragState();
+  clearPackDragState();
 }
 
 function exitMultiSelectMode() {
+  const previousActive = editPreviousActivePackName;
   clearEditSessionState();
-  updateMultiSelectUi();
+  editPreviousActivePackName = "";
+  if (!snapshot || !panel?.isConnected) return updateMultiSelectUi();
+  activePackName = previousActive || activePackName;
+  chooseValidActivePack();
+  renderPanel({ jumpToActive: false });
 }
 
 function cancelEditSession(event, { restore = true } = {}) {
@@ -1072,22 +1119,42 @@ function cancelEditSession(event, { restore = true } = {}) {
   const content = panel?.querySelector?.(".er-content");
   const previousScrollTop = content?.scrollTop || 0;
   const hadDraft = hasEditDraft();
+  const previousActive = editPreviousActivePackName;
   clearEditSessionState();
-  if (restore && hadDraft && snapshot && panel?.isConnected) {
+  editPreviousActivePackName = "";
+  if (restore && snapshot && panel?.isConnected) {
+    activePackName = previousActive || activePackName;
+    chooseValidActivePack();
     renderPanel({ jumpToActive: false });
     const restoredContent = panel.querySelector(".er-content");
     restoredContent.scrollTop = Math.min(previousScrollTop, Math.max(restoredContent.scrollHeight - restoredContent.clientHeight, 0));
-    showToast("已取消排序修改");
+    if (hadDraft) showToast("已取消排序修改");
   } else updateMultiSelectUi();
 }
 
-function enterEditSession() {
-  multiSelectMode = true;
-  selectedItems.clear();
+function resetEditBaselinesFromSnapshot() {
   editOriginalOrders.clear();
   editDraftOrders.clear();
   for (const pack of snapshot?.packs || []) editOriginalOrders.set(pack.name, pack.items.map((item) => item.md5));
-  updateMultiSelectUi();
+  const snapshotNames = new Set((snapshot?.packs || []).map((pack) => pack.name));
+  const protocolOrder = Array.isArray(snapshot?.packOrder)
+    && snapshot.packOrder.length === snapshotNames.size
+    && new Set(snapshot.packOrder).size === snapshotNames.size
+    && snapshot.packOrder.every((name) => snapshotNames.has(name))
+    ? snapshot.packOrder
+    : (snapshot?.packs || []).map((pack) => pack.name);
+  editOriginalPackOrder = [...protocolOrder];
+  editDraftPackOrder = [...editOriginalPackOrder];
+}
+
+function enterEditSession() {
+  editPreviousActivePackName = activePackName;
+  multiSelectMode = true;
+  selectedItems.clear();
+  resetEditBaselinesFromSnapshot();
+  if (isVirtualGroupId(activePackName)) activePackName = editDraftPackOrder[0] || "";
+  chooseValidActivePack();
+  renderPanel({ jumpToActive: false });
 }
 
 function toggleMultiSelectMode(event) {
@@ -1199,19 +1266,95 @@ function handleItemDragEnd() {
   setTimeout(() => { suppressItemClick = false; });
 }
 
-async function completeEditSession(event) {
-  event?.stopPropagation?.();
-  if (!multiSelectMode || editSaveInFlight) return;
-  const changes = Array.from(editDraftOrders, ([packageName, md5Order]) => ({ package: packageName, md5Order: [...md5Order] }));
-  if (!changes.length) {
-    exitMultiSelectMode();
-    return;
+function clearPackDragState() {
+  if (packDragState?.tab) {
+    delete packDragState.tab.dataset.dragging;
+    if (packDragState.tab.hasPointerCapture?.(packDragState.pointerId)) {
+      packDragState.tab.releasePointerCapture(packDragState.pointerId);
+    }
   }
+  packDragState = null;
+}
+
+function updatePackDraftOrderFromRail() {
+  const tabs = panel?.querySelector?.(".er-tabs");
+  if (!tabs || !editDraftPackOrder.length) return;
+  const visibleOrder = Array.from(tabs.querySelectorAll(":scope > .er-tab"), (tab) => tab.dataset.pack);
+  const visibleNames = new Set(visibleOrder);
+  let visibleIndex = 0;
+  editDraftPackOrder = editDraftPackOrder.map((name) =>
+    visibleNames.has(name) ? visibleOrder[visibleIndex++] : name);
+
+  const content = panel.querySelector(".er-content");
+  const folders = new Map(Array.from(content.querySelectorAll(":scope > .er-folder"), (folder) => [folder.dataset.pack, folder]));
+  editDraftPackOrder.forEach((name) => {
+    const folder = folders.get(name);
+    if (folder) content.appendChild(folder);
+  });
+  updateMultiSelectUi();
+}
+
+function handlePackPointerDown(event) {
+  const tab = event.target.closest?.(".er-tabs > .er-tab");
+  if (!tab || !multiSelectMode || editSaveInFlight || event.button !== 0) return;
+  packDragState = {
+    pointerId: event.pointerId,
+    tab,
+    startX: event.clientX,
+    startY: event.clientY,
+    moved: false,
+  };
+  tab.setPointerCapture?.(event.pointerId);
+  log("pack.dragStart", { package: tab.dataset.pack });
+}
+
+function handlePackPointerMove(event) {
+  const state = packDragState;
+  if (!state || state.pointerId !== event.pointerId || !multiSelectMode || editSaveInFlight) return;
+  if (!state.moved && Math.hypot(event.clientX - state.startX, event.clientY - state.startY) < 5) return;
+  state.moved = true;
+  state.tab.dataset.dragging = "true";
+  event.preventDefault();
+
+  const tabs = panel.querySelector(".er-tabs");
+  const tabsRect = tabs.getBoundingClientRect();
+  if (event.clientY < tabsRect.top + 24) tabs.scrollTop -= 12;
+  else if (event.clientY > tabsRect.bottom - 24) tabs.scrollTop += 12;
+
+  const candidates = Array.from(tabs.querySelectorAll(":scope > .er-tab")).filter((tab) => tab !== state.tab);
+  const insertBefore = candidates.find((tab) => {
+    const rect = tab.getBoundingClientRect();
+    return event.clientY < rect.top + rect.height / 2;
+  });
+  if (state.tab.nextElementSibling === insertBefore || (!insertBefore && state.tab === tabs.lastElementChild)) return;
+  tabs.insertBefore(state.tab, insertBefore || null);
+  updatePackDraftOrderFromRail();
+}
+
+function handlePackPointerEnd(event) {
+  const state = packDragState;
+  if (!state || state.pointerId !== event.pointerId) return;
+  const moved = state.moved;
+  const packageName = state.tab.dataset.pack;
+  clearPackDragState();
+  if (!moved) return;
+  suppressTabClick = true;
+  setTimeout(() => { suppressTabClick = false; });
+  setActivePack(packageName);
+  log("pack.dragEnd", { package: packageName, packOrder: editDraftPackOrder });
+  showToast(ordersEqual(editDraftPackOrder, editOriginalPackOrder) ? "已恢复表情包原顺序" : "表情包顺序已调整，点击完成保存");
+}
+
+async function saveEditDraft() {
+  const changes = Array.from(editDraftOrders, ([packageName, md5Order]) => ({ package: packageName, md5Order: [...md5Order] }));
+  const packOrderChanged = !ordersEqual(editDraftPackOrder, editOriginalPackOrder);
+  if (!changes.length && !packOrderChanged) return { success: true, savedPackages: [], packOrderSaved: false };
   editSaveInFlight = true;
   pendingReorderPackages.clear();
   changes.forEach((change) => pendingReorderPackages.add(change.package));
   updateMultiSelectUi();
   const savedPackages = [];
+  let packOrderSaved = false;
   try {
     for (const change of changes) {
       await window.emoRepoLL.reorderEmoticons(change);
@@ -1220,18 +1363,45 @@ async function completeEditSession(event) {
       editDraftOrders.delete(change.package);
       savedPackages.push(change.package);
     }
-    clearEditSessionState();
-    updateMultiSelectUi();
-    showToast(`已保存 ${savedPackages.length} 个表情包的顺序`);
+    if (packOrderChanged) {
+      await window.emoRepoLL.reorderPacks({ packOrder: [...editDraftPackOrder] });
+      const byName = new Map(snapshot.packs.map((pack) => [pack.name, pack]));
+      snapshot.packs = editDraftPackOrder.map((name) => byName.get(name)).filter(Boolean);
+      snapshot.packOrder = [...editDraftPackOrder];
+      editOriginalPackOrder = [...editDraftPackOrder];
+      packOrderSaved = true;
+    }
+    return { success: true, savedPackages, packOrderSaved };
   } catch (error) {
-    const message = error?.message || String(error);
-    const savedPrefix = savedPackages.length ? `已保存 ${savedPackages.length} 个；` : "";
-    showToast(`${savedPrefix}剩余排序未保存，可重试：${message}`, "error");
-    log("emoticon.reorderFailed", { savedPackages, message: error?.message || String(error) });
+    return { success: false, savedPackages, packOrderSaved, error };
   } finally {
     editSaveInFlight = false;
     pendingReorderPackages.clear();
     updateMultiSelectUi();
+  }
+}
+
+async function completeEditSession(event) {
+  event?.stopPropagation?.();
+  if (!multiSelectMode || editSaveInFlight) return;
+  if (!hasEditDraft()) {
+    exitMultiSelectMode();
+    return;
+  }
+  const result = await saveEditDraft();
+  if (result.success) {
+    clearEditSessionState();
+    editPreviousActivePackName = "";
+    chooseValidActivePack();
+    renderPanel({ jumpToActive: false });
+    const savedCount = result.savedPackages.length + (result.packOrderSaved ? 1 : 0);
+    showToast(`已保存 ${savedCount} 项排序`);
+  } else {
+    const message = result.error?.message || String(result.error);
+    const savedCount = result.savedPackages.length + (result.packOrderSaved ? 1 : 0);
+    const savedPrefix = savedCount ? `已保存 ${savedCount} 项；` : "";
+    showToast(`${savedPrefix}剩余排序未保存，可重试：${message}`, "error");
+    log("edit.reorderFailed", { savedPackages: result.savedPackages, packOrderSaved: result.packOrderSaved, message });
   }
 }
 
@@ -1264,10 +1434,6 @@ function showBatchMoveDialog(event) {
 
 function confirmBatchDelete(event) {
   event?.stopPropagation?.();
-  if (hasEditDraft()) {
-    showToast("请先完成或取消排序", "error");
-    return;
-  }
   const items = Array.from(selectedItems.values());
   if (!items.length) return;
   showPanelDialog({
@@ -1276,9 +1442,21 @@ function confirmBatchDelete(event) {
     confirmLabel: "删除",
     danger: true,
     onConfirm: async () => {
-      const result = await window.emoRepoLL.deleteEmoticonsBatch({ items });
-      exitMultiSelectMode();
+      const saveResult = await saveEditDraft();
+      if (!saveResult.success) {
+        const message = saveResult.error?.message || String(saveResult.error);
+        throw new Error(`删除前保存排序失败：${message}`);
+      }
+      internalRepositoryMutationReason = "delete-emoticons-batch";
+      let result;
+      try {
+        result = await window.emoRepoLL.deleteEmoticonsBatch({ items });
+      } finally {
+        internalRepositoryMutationReason = "";
+      }
       await refreshPanel();
+      resetEditBaselinesFromSnapshot();
+      updateMultiSelectUi();
       const suffix = result.failed ? `，${result.failed} 个失败` : "";
       showToast(`已删除 ${result.succeeded} 个${suffix}`, result.failed && !result.succeeded ? "error" : "success");
     },
@@ -1382,6 +1560,11 @@ async function handlePanelClick(event) {
   }
   const tab = event.target.closest(".er-tab");
   if (tab) {
+    if (suppressTabClick) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     hideEmoticonPreview();
     jumpToPack(tab.dataset.pack, true);
     return;
@@ -1430,9 +1613,19 @@ function jumpToPack(packName, smooth = true) {
   const folder = Array.from(content?.querySelectorAll?.(".er-folder") || []).find((candidate) => candidate.dataset.pack === packName);
   if (!content || !folder) return;
   setActivePack(packName);
-  const top = getScrollTopForFolder(content, folder, 8);
+  const top = Math.min(getScrollTopForFolder(content, folder, 8), Math.max(content.scrollHeight - content.clientHeight, 0));
+  pendingJumpPackName = packName;
+  pendingJumpUntil = performance.now() + (smooth ? 800 : 80);
+  pendingJumpScrollTop = top;
   if (typeof content.scrollTo === "function") content.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
   else content.scrollTop = top;
+  log("pack.jump", { package: packName, top, smooth });
+}
+
+function clearPendingPackJump() {
+  pendingJumpPackName = "";
+  pendingJumpUntil = 0;
+  pendingJumpScrollTop = 0;
 }
 
 function syncActivePackFromScroll() {
@@ -1440,8 +1633,27 @@ function syncActivePackFromScroll() {
   const content = panel?.querySelector?.(".er-content");
   const folders = Array.from(content?.querySelectorAll?.(".er-folder") || []);
   if (!content || !folders.length) return;
-  const threshold = content.scrollTop + 24;
-  const active = folders.find((folder) => folder.offsetTop + folder.offsetHeight > threshold) || folders.at(-1);
+  if (pendingJumpPackName && performance.now() < pendingJumpUntil) {
+    const pendingName = pendingJumpPackName;
+    const pendingFolder = folders.find((folder) => folder.dataset.pack === pendingName);
+    if (pendingFolder && Math.abs(content.scrollTop - pendingJumpScrollTop) > 2) {
+      setActivePack(pendingJumpPackName);
+      return;
+    }
+    clearPendingPackJump();
+    if (pendingFolder) {
+      setActivePack(pendingName);
+      return;
+    }
+  }
+  clearPendingPackJump();
+  const contentRect = content.getBoundingClientRect();
+  const threshold = contentRect.top + Math.min(48, contentRect.height * 0.15);
+  let active = folders[0];
+  folders.forEach((folder) => {
+    if (folder.getBoundingClientRect().top <= threshold) active = folder;
+  });
+  if (content.scrollTop + content.clientHeight >= content.scrollHeight - 2) active = folders.at(-1);
   if (active) setActivePack(active.dataset.pack);
 }
 
@@ -2153,7 +2365,9 @@ window.emoRepoLL?.onConfigChanged?.((value) => {
   snapshot = null;
 });
 window.emoRepoLL?.onRepositoryChanged?.((value) => {
+  if (value?.reason && value.reason === internalRepositoryMutationReason) return;
   if (value?.reason === "reorder-emoticons" && editSaveInFlight && pendingReorderPackages.has(value?.result?.package)) return;
+  if (value?.reason === "reorder-packs" && editSaveInFlight) return;
   const discardedDraft = hasEditDraft();
   if (multiSelectMode) clearEditSessionState();
   snapshot = null;
