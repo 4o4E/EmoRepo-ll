@@ -17,6 +17,8 @@ const LOCAL_EMOTICON_ICON = `<svg viewBox="0 0 200 200" aria-hidden="true">
 </svg>`;
 const MESSAGE_MENU_LABELS = new Set(["复制", "转发", "收藏", "多选", "引用", "回复", "撤回", "删除", "+1"]);
 const CONTEXT_LIFETIME_MS = 2000;
+const IMAGE_RELEASE_DELAY_MS = 900;
+const NAVIGATION_SETTLE_MS = 250;
 
 let config = null;
 let snapshot = null;
@@ -54,6 +56,30 @@ let pendingJumpUntil = 0;
 let pendingJumpScrollTop = 0;
 let transparentDragImage = null;
 let importPickerEscapePending = false;
+let recentUseInFlight = false;
+let panelContentDirty = true;
+let panelRefreshPromise = null;
+let panelRevisionCheckPromise = null;
+let imageVisibilityObserver = null;
+let railImageVisibilityObserver = null;
+let folderHydrationObserver = null;
+const imageReleaseTimers = new Map();
+let imagePreloadRoot = null;
+let imagePreloadMargin = 0;
+let railPreloadRoot = null;
+let railPreloadMargin = 0;
+let panelWarmupHandle = null;
+let navigationSettleTimer = null;
+let panelOpenedAt = 0;
+let folderPositionFrame = 0;
+let folderPositions = [];
+let activeTabElement = null;
+let dropIndicatorItem = null;
+let cachedVirtualGroupsSnapshot = null;
+let cachedVirtualGroups = [];
+const folderElements = new Map();
+const tabElements = new Map();
+const folderGroups = new Map();
 
 function log(type, payload = {}) {
   console.log(`[EmoRepo-ll][${type}]`, payload);
@@ -73,6 +99,7 @@ function injectStyle() {
     #${TOOLBAR_ID} .er-toolbar-icon svg { width: 100%; height: 100%; display: block; }
     #${PANEL_ID} { position: absolute; z-index: 10020; display: grid; grid-template-rows: 48px minmax(0, 1fr); box-sizing: border-box; overflow: hidden; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 18px 48px rgb(0 0 0 / 24%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: translateY(10px) scale(.97); transform-origin: left bottom; transition: opacity 150ms ease, transform 150ms ease; }
     #${PANEL_ID}[data-open="true"] { opacity: 1; pointer-events: auto; transform: translateY(0) scale(1); }
+    #${PANEL_ID}[data-warming="true"] { visibility: hidden; }
     #${PANEL_ID} .er-panel-header { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px 8px 14px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
     #${PANEL_ID} .er-heading { min-width: 0; flex: 1 1 auto; }
     #${PANEL_ID} .er-title { overflow: hidden; font-size: 15px; font-weight: 650; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
@@ -87,7 +114,7 @@ function injectStyle() {
     #${PANEL_ID}[data-multi-select="true"] .er-sync { display: none; }
     #${PANEL_ID}[data-multi-select="true"] [data-virtual="true"] { display: none !important; }
     #${PANEL_ID} .er-panel-body { display: grid; grid-template-columns: minmax(0, 1fr) 56px; min-height: 0; }
-    #${PANEL_ID} .er-content { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; scroll-behavior: smooth; }
+    #${PANEL_ID} .er-content { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; scroll-behavior: smooth; }
     #${PANEL_ID} .er-sidebar { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); }
     #${PANEL_ID} .er-rail-fixed:empty { display: none; }
     #${PANEL_ID} .er-recent-slot { display: grid; grid-auto-rows: 54px; gap: 1px; box-sizing: border-box; padding: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
@@ -100,6 +127,8 @@ function injectStyle() {
     #${PANEL_ID} .er-tabs > .er-collapsed-toggle[data-expanded="true"] { position: sticky; top: 0; bottom: 0; z-index: 3; background: var(--background-color-cb, var(--bg_top_standard, #fff)); box-shadow: 0 -1px 0 color-mix(in srgb, currentColor 12%, transparent), 0 1px 0 color-mix(in srgb, currentColor 12%, transparent); }
     #${PANEL_ID} .er-tab[data-active="true"]::before { content: ""; position: absolute; left: 0; top: 12px; width: 3px; height: 30px; border-radius: 9px; background: var(--brand_standard, #0099ff); }
     #${PANEL_ID} .er-tab-image, #${PANEL_ID} .er-tab-fallback { width: 48px; height: 48px; margin: 3px auto; display: block; border-radius: 8px; background: rgb(0 0 0 / 8%); object-fit: cover; pointer-events: none; }
+    #${PANEL_ID} img[data-src] { opacity: 0; transition: opacity 100ms ease; }
+    #${PANEL_ID} img[data-src][data-loaded="true"] { opacity: 1; }
     #${PANEL_ID} .er-tab-fallback { display: grid; place-items: center; font-size: 19px; }
     #${PANEL_ID} .er-tab-label { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 0; background: rgb(0 0 0 / 58%); color: #fff; font-size: 10px; line-height: 14px; text-align: center; text-overflow: ellipsis; text-shadow: rgb(0 0 0 / 35%) 0 1px 1px; white-space: nowrap; }
     #${PANEL_ID} .er-collapsed-icon { width: 100%; height: 38px; margin: 0; display: grid; place-items: center; border-radius: 7px; background: color-mix(in srgb, currentColor 9%, transparent); font-size: 20px; line-height: 1; }
@@ -109,7 +138,8 @@ function injectStyle() {
     #${PANEL_ID} .er-folder-title { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 2px 5px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 86%, transparent); color: var(--text_primary, currentColor); font-size: 13px; font-weight: 650; backdrop-filter: blur(12px); }
     #${PANEL_ID} .er-folder-count { color: var(--text_secondary, color-mix(in srgb, currentColor 60%, transparent)); font-size: 11px; font-weight: 400; }
     #${PANEL_ID} .er-grid { display: grid; grid-template-columns: repeat(var(--emorepo-columns, 4), minmax(0, 1fr)); align-content: start; gap: 6px; }
-    #${PANEL_ID} .er-item { position: relative; min-width: 0; aspect-ratio: 1; border: 0; border-radius: 9px; background: transparent; cursor: pointer; padding: 4px; }
+    #${PANEL_ID} .er-grid-placeholder { width: 100%; min-height: 1px; border-radius: 9px; background: linear-gradient(110deg, transparent 30%, color-mix(in srgb, currentColor 4%, transparent) 45%, transparent 60%); background-size: 220% 100%; animation: emorepo-placeholder 1.8s ease-in-out infinite; }
+    #${PANEL_ID} .er-item { position: relative; width: 100%; min-width: 0; aspect-ratio: 1; box-sizing: border-box; overflow: hidden; border: 0; border-radius: 9px; background: color-mix(in srgb, currentColor 4%, transparent); cursor: pointer; padding: 4px; }
     #${PANEL_ID} .er-item:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
     #${PANEL_ID} .er-item[data-selected="true"] { background: color-mix(in srgb, var(--brand_standard, #0099ff) 20%, transparent); box-shadow: inset 0 0 0 2px var(--brand_standard, #0099ff); }
     #${PANEL_ID} .er-item[data-selected="true"]::after { content: "✓"; position: absolute; top: 5px; right: 5px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--brand_standard, #0099ff); color: #fff; font-size: 12px; font-weight: 700; }
@@ -130,6 +160,8 @@ function injectStyle() {
     .emorepo-ll-emoticon-preview[data-placement="below"] { transform-origin: center top; }
     .emorepo-ll-emoticon-preview img { display: block; max-width: 196px; max-height: 196px; object-fit: contain; user-select: none; -webkit-user-drag: none; }
     .emorepo-ll-settings { --er-control-bg: var(--bg_top_light, var(--fill_light_primary, Canvas)); --er-panel-bg: var(--fill_light_primary, var(--bg_bottom_standard, Canvas)); --er-border: var(--border_dark, color-mix(in srgb, currentColor 18%, transparent)); width: 100%; box-sizing: border-box; color: var(--text_primary, CanvasText); }
+    @keyframes emorepo-placeholder { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+    @media (prefers-reduced-motion: reduce) { #${PANEL_ID} .er-grid-placeholder { animation: none; } }
     .emorepo-ll-settings setting-section { display: block; margin-bottom: 20px; }
     .emorepo-ll-settings setting-panel { overflow: hidden; }
     .emorepo-ll-settings .er-settings-list { padding: 0 16px; background: var(--er-panel-bg); border-radius: 8px; }
@@ -242,24 +274,52 @@ function scheduleEnsureToolbar() {
   });
 }
 
+function schedulePanelWarmup() {
+  if (panelWarmupHandle !== null || snapshot || panelRefreshPromise) return;
+  const run = () => {
+    panelWarmupHandle = null;
+    if (snapshot || panelRefreshPromise || panel?.dataset.open === "true") return;
+    void refreshPanel({ openedAt: performance.now(), source: "startup-warmup" });
+  };
+  if (typeof requestIdleCallback === "function") {
+    panelWarmupHandle = requestIdleCallback(run, { timeout: 800 });
+  } else {
+    panelWarmupHandle = setTimeout(run, 250);
+  }
+}
+
+function restoreOpenPanelAfterToolbarChange(shouldRestore) {
+  if (!shouldRestore) return;
+  requestAnimationFrame(() => {
+    if (panel?.dataset.open === "true" && panel.isConnected && getPanelInputArea()) {
+      void openPanel({ openedAt: panelOpenedAt || performance.now(), source: "toolbar-relocated" });
+      return;
+    }
+    void openPanel({ openedAt: panelOpenedAt || performance.now(), source: "toolbar-remounted" });
+  });
+}
+
 function ensureToolbar() {
   injectStyle();
   const placement = getToolbarPlacement();
   if (!placement) return false;
   const { target, after } = placement;
+  const shouldRestorePanel = panel?.dataset.open === "true";
   const existing = document.getElementById(TOOLBAR_ID);
   if (existing) {
+    let moved = false;
     toolbarButton = existing;
     if (after && existing.previousElementSibling !== after) {
-      closePanel();
       after.insertAdjacentElement("afterend", existing);
+      moved = true;
     } else if (!after && existing.parentElement !== target) {
-      closePanel();
       target.insertAdjacentElement("afterbegin", existing);
+      moved = true;
     }
+    if (moved) restoreOpenPanelAfterToolbarChange(shouldRestorePanel);
+    schedulePanelWarmup();
     return true;
   }
-  closePanel();
   toolbarButton = document.createElement("div");
   toolbarButton.id = TOOLBAR_ID;
   toolbarButton.className = "bar-icon emorepo-ll-toolbar-entry";
@@ -275,6 +335,8 @@ function ensureToolbar() {
   if (after) after.insertAdjacentElement("afterend", toolbarButton);
   else target.insertAdjacentElement("afterbegin", toolbarButton);
   log("toolbar.inserted", { target: target.className, afterLiteTools: Boolean(after) });
+  restoreOpenPanelAfterToolbarChange(shouldRestorePanel);
+  schedulePanelWarmup();
   return true;
 }
 
@@ -283,6 +345,7 @@ function createPanel() {
   const host = getPanelInputArea();
   if (!host) return null;
   panel = document.createElement("section");
+  panelContentDirty = true;
   panel.id = PANEL_ID;
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", "EmoRepo 本地表情");
@@ -361,7 +424,9 @@ function updatePanelGeometry() {
   const availableHeight = areaRect.top - gap - contentTop - edge;
   if (availableWidth < 240 || availableHeight < 160) return false;
   const width = Math.min(560, availableWidth);
-  const height = Math.min(450, availableHeight);
+  const viewportHeight = Math.max(document.documentElement?.clientHeight || 0, window.innerHeight || 0);
+  const responsiveHeight = Math.min(900, Math.max(450, Math.round(viewportHeight * 0.72)));
+  const height = Math.min(responsiveHeight, availableHeight);
   const minLeft = areaRect.left + edge;
   const maxLeft = Math.max(minLeft, areaRect.right - edge - width);
   const preferredLeft = buttonRect.left;
@@ -384,6 +449,9 @@ function observePanelBounds() {
     if (panel?.dataset.open === "true") {
       hideEmoticonPreview();
       updatePanelGeometry();
+      updateFolderPlaceholderHeights();
+      scheduleFolderPositionRefresh();
+      startPanelObservers();
     }
   });
   panelResizeObserver.observe(inputArea);
@@ -397,7 +465,7 @@ async function runManualGitSync(event) {
   try {
     const result = await window.emoRepoLL.syncGit();
     if (!result.success) throw new Error(result.lastError || "Git 同步失败");
-    await refreshPanel();
+    if (result.repositoryChanged !== false) await refreshPanel();
   } catch (error) {
     log("git.syncFailed", { message: error?.message || String(error) });
   } finally {
@@ -407,24 +475,50 @@ async function runManualGitSync(event) {
 }
 
 async function togglePanel() {
+  const openedAt = performance.now();
   const element = createPanel();
   if (!element) return;
   if (element.dataset.open === "true") {
-    closePanel();
+    closePanel("toolbar-toggle");
     return;
   }
-  if (!updatePanelGeometry()) return;
-  element.dataset.open = "true";
-  element.setAttribute("aria-hidden", "false");
-  observePanelBounds();
-  await refreshPanel();
+  await openPanel({ openedAt, source: "toolbar" });
 }
 
-function closePanel() {
-  if (panel) {
-    panel.dataset.open = "false";
-    panel.setAttribute("aria-hidden", "true");
+async function openPanel({ openedAt = performance.now(), source = "unknown" } = {}) {
+  const element = createPanel();
+  if (!element) return false;
+  if (!updatePanelGeometry()) return;
+  const reuseStats = getManagedImageStats();
+  delete element.dataset.warming;
+  element.dataset.open = "true";
+  element.setAttribute("aria-hidden", "false");
+  panelOpenedAt = openedAt;
+  updateFolderPlaceholderHeights();
+  observePanelBounds();
+  log("panel.opening", { source, hasSnapshot: Boolean(snapshot), panelContentDirty, reuseStats });
+  if (snapshot) {
+    const renderRequired = panelContentDirty;
+    if (renderRequired) renderPanel();
+    else startPanelObservers();
+    log("panel.opened", {
+      mode: renderRequired ? "memory-rerender" : "hot",
+      source,
+      reuseStats,
+      elapsedMs: Math.round((performance.now() - openedAt) * 10) / 10,
+    });
+    panelContentDirty = false;
+    void verifyCachedRepository();
+    return true;
   }
+  await refreshPanel({ openedAt, source });
+  return true;
+}
+
+function closePanel(reason = "unknown") {
+  const wasOpen = panel?.dataset.open === "true";
+  const openedDurationMs = panelOpenedAt ? Math.round((performance.now() - panelOpenedAt) * 10) / 10 : 0;
+  const needsNormalRender = multiSelectMode || collapsedExpanded;
   hideEmoticonPreview();
   closeContextMenu();
   const dialogLayer = panel?.querySelector?.(".er-dialog-layer");
@@ -438,6 +532,18 @@ function closePanel() {
   activePackSyncTimer = null;
   panelResizeObserver?.disconnect();
   panelResizeObserver = null;
+  const retainedImages = wasOpen && !needsNormalRender ? retainPanelImagesForReuse() : 0;
+  stopPanelObservers({ pauseImages: needsNormalRender });
+  const retainedStats = getManagedImageStats();
+  if (panel) {
+    delete panel.dataset.warming;
+    panel.dataset.open = "false";
+    panel.setAttribute("aria-hidden", "true");
+  }
+  cancelAnimationFrame(folderPositionFrame);
+  folderPositionFrame = 0;
+  folderPositions = [];
+  if (needsNormalRender) panelContentDirty = true;
   collapsedExpanded = false;
   multiSelectMode = false;
   selectedItems.clear();
@@ -451,6 +557,8 @@ function closePanel() {
   clearItemDragState();
   clearPackDragState();
   updateMultiSelectUi();
+  panelOpenedAt = 0;
+  if (wasOpen) log("panel.closed", { reason, openedDurationMs, retainedImages, retainedStats });
 }
 
 function isInsidePanelOrEntry(target) {
@@ -458,29 +566,74 @@ function isInsidePanelOrEntry(target) {
 }
 
 function closePanelFromOutside(event) {
-  if (panel?.dataset.open === "true" && !isInsidePanelOrEntry(event.target)) closePanel();
+  if (panel?.dataset.open === "true" && !isInsidePanelOrEntry(event.target)) closePanel(`${event.type}-outside`);
 }
 
 function handleNavigationSuccess() {
-  closePanel();
   scheduleEnsureToolbar();
+  clearTimeout(navigationSettleTimer);
+  navigationSettleTimer = setTimeout(() => {
+    navigationSettleTimer = null;
+    scheduleEnsureToolbar();
+    queueMicrotask(() => {
+      if (panel?.dataset.open !== "true") return;
+      if (!getPanelInputArea()) {
+        closePanel("navigation-left-chat");
+        return;
+      }
+      void openPanel({ openedAt: panelOpenedAt || performance.now(), source: "navigation-stabilized" });
+    });
+  }, NAVIGATION_SETTLE_MS);
 }
 
-async function refreshPanel() {
+async function refreshPanel(options = {}) {
+  if (panelRefreshPromise) return panelRefreshPromise;
+  const operation = refreshPanelNow(options);
+  panelRefreshPromise = operation;
+  try {
+    return await operation;
+  } finally {
+    if (panelRefreshPromise === operation) panelRefreshPromise = null;
+  }
+}
+
+async function refreshPanelNow({ openedAt = performance.now(), source = "refresh" } = {}) {
   const element = createPanel();
   if (!element) return;
+  const backgroundWarmup = source === "startup-warmup" && element.dataset.open !== "true";
+  if (backgroundWarmup) {
+    element.dataset.warming = "true";
+    updatePanelGeometry();
+  }
   hideEmoticonPreview();
+  stopPanelObservers({ pauseImages: true });
   const content = element.querySelector(".er-content");
   content.innerHTML = '<div class="er-status">正在读取仓库…</div>';
+  panelContentDirty = true;
   try {
-    config = await window.emoRepoLL.getConfig();
+    const configStartedAt = performance.now();
+    if (!config) config = await window.emoRepoLL.getConfig();
+    const repositoryStartedAt = performance.now();
     if (!config.repositoryPath) throw new Error("尚未选择 EmoRepo 仓库，请先进入 LiteLoader 设置完成配置。");
     snapshot = await window.emoRepoLL.loadRepository();
+    const renderStartedAt = performance.now();
     chooseValidActivePack();
     renderPanel();
-    log("repository.loaded", snapshot.counts);
+    panelContentDirty = false;
+    if (element.dataset.open !== "true") warmClosedPanelImages();
+    const renderedAt = performance.now();
+    const counts = snapshot.counts;
+    requestAnimationFrame(() => log("panel.ready", {
+      configMs: Math.round((repositoryStartedAt - configStartedAt) * 10) / 10,
+      repositoryMs: Math.round((renderStartedAt - repositoryStartedAt) * 10) / 10,
+      initialRenderMs: Math.round((renderedAt - renderStartedAt) * 10) / 10,
+      clickToFrameMs: Math.round((performance.now() - openedAt) * 10) / 10,
+      source,
+      counts,
+    }));
   } catch (error) {
     snapshot = null;
+    panelContentDirty = true;
     content.innerHTML = "";
     const status = document.createElement("div");
     status.className = "er-status";
@@ -490,7 +643,36 @@ async function refreshPanel() {
     element.querySelector(".er-recent-slot").textContent = "";
     element.querySelector(".er-collapsed-slot").textContent = "";
     log("repository.error", { message: error?.message || String(error), stack: error?.stack || "" });
+  } finally {
+    if (element.dataset.open !== "true") delete element.dataset.warming;
   }
+}
+
+function verifyCachedRepository() {
+  if (!snapshot || panelRevisionCheckPromise || typeof window.emoRepoLL?.getRepositoryRevision !== "function") {
+    return panelRevisionCheckPromise;
+  }
+  const checkedSnapshot = snapshot;
+  const checkedRevision = snapshot.repositoryRevision;
+  const startedAt = performance.now();
+  const operation = window.emoRepoLL.getRepositoryRevision()
+    .then(async (currentRevision) => {
+      if (snapshot !== checkedSnapshot || snapshot?.repositoryRevision !== checkedRevision) return;
+      if (currentRevision === checkedRevision) {
+        log("repository.revisionUnchanged", { elapsedMs: Math.round((performance.now() - startedAt) * 10) / 10 });
+        return;
+      }
+      snapshot = null;
+      invalidateVirtualGroups();
+      panelContentDirty = true;
+      if (panel?.dataset.open === "true") await refreshPanel({ openedAt: startedAt });
+    })
+    .catch((error) => log("repository.revisionCheckFailed", { message: error?.message || String(error) }))
+    .finally(() => {
+      if (panelRevisionCheckPromise === operation) panelRevisionCheckPromise = null;
+    });
+  panelRevisionCheckPromise = operation;
+  return operation;
 }
 
 function chooseValidActivePack() {
@@ -533,7 +715,26 @@ function getRecentlyAddedGroup() {
 }
 
 function getVirtualGroups() {
-  return [getRecentGroup(), getRecentlyAddedGroup()].filter(Boolean);
+  if (cachedVirtualGroupsSnapshot === snapshot) return cachedVirtualGroups;
+  cachedVirtualGroupsSnapshot = snapshot;
+  cachedVirtualGroups = [getRecentGroup(), getRecentlyAddedGroup()].filter(Boolean);
+  return cachedVirtualGroups;
+}
+
+function invalidateVirtualGroups() {
+  cachedVirtualGroupsSnapshot = null;
+  cachedVirtualGroups = [];
+}
+
+function applyRecentSnapshot(recent, repositoryRevision = "") {
+  if (!snapshot || !Array.isArray(recent?.items) || !Array.isArray(recent?.records) || !Array.isArray(recent?.files)) return false;
+  snapshot.recent = recent;
+  if (repositoryRevision) snapshot.repositoryRevision = repositoryRevision;
+  snapshot.counts.recentFiles = recent.files.length;
+  snapshot.counts.recentRecords = recent.records.length;
+  invalidateVirtualGroups();
+  panelContentDirty = true;
+  return true;
 }
 
 function isVirtualGroupId(packName) {
@@ -600,9 +801,16 @@ function renderPanel({ jumpToActive = true } = {}) {
   const tabFragment = document.createDocumentFragment();
   const folderFragment = document.createDocumentFragment();
   hideEmoticonPreview();
+  stopPanelObservers({ pauseImages: true });
+  folderElements.clear();
+  tabElements.clear();
+  folderGroups.clear();
+  activeTabElement = null;
+  folderPositions = [];
   tabs.textContent = "";
   recentSlot.textContent = "";
   collapsedSlot.textContent = "";
+  scrollContentInstantly(content, content.scrollTop);
   content.textContent = "";
   virtualGroups.forEach((group) => recentSlot.appendChild(createTab(group.id, group.railName, group.icon)));
   if (multiSelectMode) {
@@ -619,6 +827,8 @@ function renderPanel({ jumpToActive = true } = {}) {
   groups.forEach((group) => folderFragment.appendChild(createFolder(group)));
   tabs.appendChild(tabFragment);
   content.appendChild(folderFragment);
+  updateFolderPlaceholderHeights();
+  hydrateFolder(folderElements.get(activePackName));
   if (!multiSelectMode && collapsedCount && !collapsedExpanded) collapsedSlot.appendChild(createCollapsedToggle(collapsedCount));
   if (!groups.length) {
     const empty = document.createElement("div");
@@ -629,6 +839,7 @@ function renderPanel({ jumpToActive = true } = {}) {
   setActivePack(activePackName, { scrollRail: jumpToActive });
   if (jumpToActive) jumpToPack(activePackName, false);
   updateMultiSelectUi();
+  startPanelObservers();
 }
 
 function toggleCollapsedGroups() {
@@ -667,8 +878,8 @@ function createTab(name, label, iconPath = "", collapsed = false) {
   if (iconPath) {
     icon = document.createElement("img");
     icon.className = "er-tab-image";
-    icon.loading = "lazy";
-    icon.src = toLocalUrl(iconPath);
+    initializeManagedImage(icon);
+    icon.dataset.src = toLocalUrl(iconPath);
     icon.alt = "";
   } else {
     icon = document.createElement("span");
@@ -679,6 +890,7 @@ function createTab(name, label, iconPath = "", collapsed = false) {
   text.className = "er-tab-label";
   text.textContent = label;
   button.append(icon, text);
+  tabElements.set(name, button);
   return button;
 }
 
@@ -687,6 +899,7 @@ function createFolder(group) {
   section.className = "er-folder";
   section.dataset.pack = group.id;
   section.dataset.virtual = String(group.virtual);
+  section.dataset.hydrated = "false";
   const title = document.createElement("div");
   title.className = "er-folder-title";
   const name = document.createElement("span");
@@ -695,17 +908,48 @@ function createFolder(group) {
   count.className = "er-folder-count";
   count.textContent = `${group.items.length}`;
   title.append(name, count);
-  const grid = document.createElement("div");
-  grid.className = "er-grid";
-  grid.style.setProperty("--emorepo-columns", String(config?.columns || 4));
-  group.items.forEach((item) => grid.appendChild(createItem(item, group.virtual ? item.package : group.id, group.virtual)));
-  if (!grid.childElementCount) {
+  folderElements.set(group.id, section);
+  folderGroups.set(group.id, group);
+  if (!group.items.length) {
     const empty = document.createElement("div");
     empty.className = "er-status";
     empty.textContent = "这个表情包目前没有可显示的文件。";
     section.append(title, empty);
-  } else section.append(title, grid);
+    section.dataset.hydrated = "true";
+  } else {
+    const placeholder = document.createElement("div");
+    placeholder.className = "er-grid-placeholder";
+    placeholder.style.height = `${estimateGridHeight(group.items.length)}px`;
+    section.append(title, placeholder);
+  }
   return section;
+}
+
+function estimateGridHeight(itemCount) {
+  const columns = config?.columns || 4;
+  const rows = Math.ceil(itemCount / columns);
+  const contentWidth = panel?.querySelector?.(".er-content")?.clientWidth || 480;
+  const gridWidth = Math.max(contentWidth - 12, columns * 36);
+  const cellSize = Math.max((gridWidth - (columns - 1) * 6) / columns, 1);
+  return Math.max(Math.ceil(rows * cellSize + Math.max(rows - 1, 0) * 6), 1);
+}
+
+function hydrateFolder(section) {
+  if (!section || section.dataset.hydrated === "true") return false;
+  const group = folderGroups.get(section.dataset.pack);
+  const placeholder = section.querySelector(".er-grid-placeholder");
+  if (!group || !placeholder) return false;
+  const grid = document.createElement("div");
+  grid.className = "er-grid";
+  grid.style.setProperty("--emorepo-columns", String(config?.columns || 4));
+  group.items.forEach((item) => grid.appendChild(createItem(item, group.virtual ? item.package : group.id, group.virtual)));
+  placeholder.replaceWith(grid);
+  section.dataset.hydrated = "true";
+  folderHydrationObserver?.unobserve(section);
+  grid.querySelectorAll("img[data-src]").forEach(observeManagedImage);
+  scheduleFolderPositionRefresh();
+  log("folder.hydrated", { package: group.id, items: group.items.length });
+  return true;
 }
 
 function createItem(item, packageName, virtual = false) {
@@ -721,10 +965,241 @@ function createItem(item, packageName, virtual = false) {
   button.dataset.selected = String(!virtual && selectedItems.has(getSelectionKey(packageName, item.name)));
   button.draggable = multiSelectMode && !virtual;
   const image = document.createElement("img");
-  image.loading = "lazy";
-  image.src = toLocalUrl(item.path);
+  initializeManagedImage(image);
+  image.dataset.src = toLocalUrl(item.path);
   button.appendChild(image);
   return button;
+}
+
+function initializeManagedImage(image) {
+  image.decoding = "async";
+  image.dataset.loaded = "false";
+  image.addEventListener("load", () => { image.dataset.loaded = "true"; });
+  image.addEventListener("error", () => { image.dataset.loaded = "false"; });
+}
+
+function getManagedImageStats() {
+  const images = Array.from(panel?.querySelectorAll?.(".er-item img[data-src], .er-tab-image[data-src]") || []);
+  const withSource = images.filter((image) => image.hasAttribute("src"));
+  return {
+    total: images.length,
+    withSrc: withSource.length,
+    loaded: withSource.filter((image) => image.dataset.loaded === "true").length,
+    complete: withSource.filter((image) => image.complete && image.naturalWidth > 0).length,
+  };
+}
+
+function isWithinPreloadRange(element, root, margin) {
+  if (!element?.isConnected || !root?.isConnected) return false;
+  const elementRect = element.getBoundingClientRect();
+  const rootRect = root.getBoundingClientRect();
+  return elementRect.bottom >= rootRect.top - margin && elementRect.top <= rootRect.bottom + margin;
+}
+
+function activateManagedImage(image) {
+  const releaseTimer = imageReleaseTimers.get(image);
+  if (releaseTimer) {
+    clearTimeout(releaseTimer);
+    imageReleaseTimers.delete(image);
+  }
+  const source = image?.dataset?.src;
+  if (source && image.getAttribute("src") !== source) {
+    image.dataset.loaded = "false";
+    image.setAttribute("src", source);
+  }
+}
+
+function pauseManagedImage(image) {
+  const releaseTimer = imageReleaseTimers.get(image);
+  if (releaseTimer) {
+    clearTimeout(releaseTimer);
+    imageReleaseTimers.delete(image);
+  }
+  if (image?.hasAttribute?.("src")) image.removeAttribute("src");
+  if (image?.dataset) image.dataset.loaded = "false";
+}
+
+function scheduleManagedImagePause(image) {
+  const previousTimer = imageReleaseTimers.get(image);
+  if (previousTimer) clearTimeout(previousTimer);
+  const releaseTimer = setTimeout(() => {
+    imageReleaseTimers.delete(image);
+    pauseManagedImage(image);
+  }, IMAGE_RELEASE_DELAY_MS);
+  imageReleaseTimers.set(image, releaseTimer);
+}
+
+function clearManagedImagePauseTimers() {
+  imageReleaseTimers.forEach((timer) => clearTimeout(timer));
+  imageReleaseTimers.clear();
+}
+
+function observeManagedImage(image) {
+  if (!image?.isConnected) return;
+  if (imageVisibilityObserver) imageVisibilityObserver.observe(image);
+  if (typeof IntersectionObserver !== "function" || isWithinPreloadRange(image, imagePreloadRoot, imagePreloadMargin)) {
+    activateManagedImage(image);
+  }
+}
+
+function observeRailManagedImage(image) {
+  if (!image?.isConnected) return;
+  railImageVisibilityObserver?.observe(image);
+  if (typeof IntersectionObserver !== "function" || isWithinPreloadRange(image, railPreloadRoot, railPreloadMargin)) {
+    activateManagedImage(image);
+  }
+}
+
+function stopPanelObservers({ pauseImages = false } = {}) {
+  clearManagedImagePauseTimers();
+  imageVisibilityObserver?.disconnect();
+  imageVisibilityObserver = null;
+  railImageVisibilityObserver?.disconnect();
+  railImageVisibilityObserver = null;
+  folderHydrationObserver?.disconnect();
+  folderHydrationObserver = null;
+  imagePreloadRoot = null;
+  imagePreloadMargin = 0;
+  railPreloadRoot = null;
+  railPreloadMargin = 0;
+  if (pauseImages) panel?.querySelectorAll?.(".er-item img[data-src], .er-tab-image[data-src]")?.forEach?.(pauseManagedImage);
+}
+
+function startPanelObservers() {
+  if (!panel?.isConnected || panel.dataset.open !== "true") return;
+  stopPanelObservers();
+  const content = panel.querySelector(".er-content");
+  if (!content) return;
+  if (typeof IntersectionObserver !== "function") {
+    folderElements.forEach(hydrateFolder);
+    panel.querySelectorAll(".er-item img[data-src], .er-tab-image[data-src]").forEach(activateManagedImage);
+    scheduleFolderPositionRefresh();
+    return;
+  }
+  const contentPreloadMargin = Math.max(900, Math.round(content.clientHeight * 2));
+  const hydrationMargin = contentPreloadMargin + Math.max(content.clientHeight, 450);
+  imagePreloadRoot = content;
+  imagePreloadMargin = contentPreloadMargin;
+  imageVisibilityObserver = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) activateManagedImage(entry.target);
+      else scheduleManagedImagePause(entry.target);
+    });
+  }, { root: content, rootMargin: `${contentPreloadMargin}px 0px`, threshold: 0.01 });
+  const tabs = panel.querySelector(".er-tabs");
+  const railMargin = Math.max(108, tabs?.clientHeight || 0);
+  railPreloadRoot = tabs;
+  railPreloadMargin = railMargin;
+  railImageVisibilityObserver = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) activateManagedImage(entry.target);
+      else scheduleManagedImagePause(entry.target);
+    });
+  }, { root: tabs, rootMargin: `${railMargin}px 0px`, threshold: 0.01 });
+  folderHydrationObserver = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (!entry.isIntersecting) return;
+      if (hydrateFolder(entry.target)) folderHydrationObserver?.unobserve(entry.target);
+    });
+  }, { root: content, rootMargin: `${hydrationMargin}px 0px`, threshold: 0.01 });
+  folderElements.forEach((folder) => {
+    if (folder.dataset.hydrated !== "true") folderHydrationObserver.observe(folder);
+  });
+  panel.querySelectorAll(".er-item img[data-src]").forEach(observeManagedImage);
+  panel.querySelectorAll(".er-tabs .er-tab-image[data-src]").forEach(observeRailManagedImage);
+  panel.querySelectorAll(".er-recent-slot .er-tab-image[data-src]").forEach(activateManagedImage);
+  scheduleFolderPositionRefresh();
+}
+
+function getFolderViewportImageCount(content, folder) {
+  const columns = config?.columns || 4;
+  const grid = folder?.querySelector?.(".er-grid");
+  const gridWidth = grid?.clientWidth || Math.max((content?.clientWidth || 480) - 12, columns * 36);
+  const cellSize = Math.max((gridWidth - (columns - 1) * 6) / columns, 1);
+  const rows = Math.ceil((content?.clientHeight || 450) / (cellSize + 6)) + 2;
+  return Math.max(rows * columns, columns);
+}
+
+function preloadFolderViewport(folder, content) {
+  if (!folder || !content) return 0;
+  hydrateFolder(folder);
+  const limit = getFolderViewportImageCount(content, folder);
+  const images = Array.from(folder.querySelectorAll(".er-item img[data-src]")).slice(0, limit);
+  images.forEach(activateManagedImage);
+  return images.length;
+}
+
+function warmClosedPanelImages() {
+  if (!panel?.isConnected || panel.dataset.open === "true" || !snapshot) return 0;
+  panel.dataset.warming = "true";
+  if (!updatePanelGeometry()) {
+    delete panel.dataset.warming;
+    return 0;
+  }
+  updateFolderPlaceholderHeights();
+  const content = panel.querySelector(".er-content");
+  const folder = folderElements.get(activePackName);
+  const itemCount = preloadFolderViewport(folder, content);
+  const railImages = Array.from(panel.querySelectorAll(".er-recent-slot .er-tab-image[data-src], .er-tabs .er-tab-image[data-src]"));
+  railImages.slice(0, Math.max(Math.ceil((panel.querySelector(".er-sidebar")?.clientHeight || 450) / 54) + 2, 4))
+    .forEach(activateManagedImage);
+  requestAnimationFrame(() => {
+    if (panel?.dataset.open !== "true") delete panel?.dataset?.warming;
+  });
+  log("panel.warmed", {
+    package: activePackName,
+    itemImages: itemCount,
+    railImages: railImages.length,
+    imageStats: getManagedImageStats(),
+  });
+  return itemCount;
+}
+
+function retainPanelImagesForReuse() {
+  const content = panel?.querySelector?.(".er-content");
+  const tabs = panel?.querySelector?.(".er-tabs");
+  if (!content) return 0;
+  let retained = 0;
+  panel.querySelectorAll(".er-item img[data-src]").forEach((image) => {
+    if (isWithinPreloadRange(image, content, content.clientHeight || 450)) {
+      activateManagedImage(image);
+      retained += 1;
+    } else pauseManagedImage(image);
+  });
+  panel.querySelectorAll(".er-tabs .er-tab-image[data-src]").forEach((image) => {
+    if (isWithinPreloadRange(image, tabs, tabs?.clientHeight || 108)) {
+      activateManagedImage(image);
+      retained += 1;
+    } else pauseManagedImage(image);
+  });
+  panel.querySelectorAll(".er-recent-slot .er-tab-image[data-src]").forEach((image) => {
+    activateManagedImage(image);
+    retained += 1;
+  });
+  return retained;
+}
+
+function updateFolderPlaceholderHeights() {
+  folderElements.forEach((folder, packageName) => {
+    if (folder.dataset.hydrated === "true") return;
+    const placeholder = folder.querySelector(".er-grid-placeholder");
+    const group = folderGroups.get(packageName);
+    if (placeholder && group) placeholder.style.height = `${estimateGridHeight(group.items.length)}px`;
+  });
+}
+
+function scheduleFolderPositionRefresh() {
+  cancelAnimationFrame(folderPositionFrame);
+  folderPositionFrame = requestAnimationFrame(() => {
+    folderPositionFrame = 0;
+    const content = panel?.querySelector?.(".er-content");
+    if (!content) return;
+    const contentRect = content.getBoundingClientRect();
+    folderPositions = Array.from(folderElements, ([packageName, folder]) => ({
+      packageName,
+      top: folder.getBoundingClientRect().top - contentRect.top + content.scrollTop,
+    })).sort((left, right) => left.top - right.top);
+  });
 }
 
 function contextButton(label, action, { danger = false, value = "" } = {}) {
@@ -994,12 +1469,13 @@ function getSelectionKey(packageName, name) {
 }
 
 function clearDropIndicators() {
-  panel?.querySelectorAll?.('.er-item[data-drop-position]')?.forEach?.((item) => delete item.dataset.dropPosition);
+  if (dropIndicatorItem) delete dropIndicatorItem.dataset.dropPosition;
+  dropIndicatorItem = null;
 }
 
 function clearItemDragState() {
   clearDropIndicators();
-  panel?.querySelectorAll?.('.er-item[data-dragging="true"]')?.forEach?.((item) => delete item.dataset.dragging);
+  if (dragState?.item) delete dragState.item.dataset.dragging;
   transparentDragImage?.remove?.();
   transparentDragImage = null;
   dragState = null;
@@ -1027,7 +1503,7 @@ function getTransparentDragImage() {
 
 function updateActivePackTitle() {
   if (!panel?.isConnected) return;
-  const folder = Array.from(panel.querySelectorAll(".er-folder")).find((candidate) => candidate.dataset.pack === activePackName);
+  const folder = folderElements.get(activePackName);
   const name = folder?.querySelector(".er-folder-title > span")?.textContent || "本地表情";
   panel.querySelector(".er-pack-title").textContent = multiSelectMode && !isVirtualGroupId(activePackName)
     ? `表情与表情包可拖动排序 · ${name}`
@@ -1042,13 +1518,15 @@ function hasEditDraft() {
   return editDraftOrders.size > 0 || !ordersEqual(editDraftPackOrder, editOriginalPackOrder);
 }
 
-function updateMultiSelectUi() {
+function updateMultiSelectUi({ reconcileItems = true } = {}) {
   if (!panel?.isConnected) return;
-  const validKeys = new Set((snapshot?.packs || []).flatMap((pack) =>
-    pack.items.map((item) => getSelectionKey(pack.name, item.name))));
-  selectedItems.forEach((_item, key) => {
-    if (!validKeys.has(key)) selectedItems.delete(key);
-  });
+  if (reconcileItems) {
+    const validKeys = new Set((snapshot?.packs || []).flatMap((pack) =>
+      pack.items.map((item) => getSelectionKey(pack.name, item.name))));
+    selectedItems.forEach((_item, key) => {
+      if (!validKeys.has(key)) selectedItems.delete(key);
+    });
+  }
   const count = selectedItems.size;
   panel.dataset.multiSelect = String(multiSelectMode);
   const countElement = panel.querySelector(".er-edit-count");
@@ -1081,12 +1559,14 @@ function updateMultiSelectUi() {
     toggleButton.textContent = multiSelectMode ? "取消" : "多选";
     toggleButton.disabled = editSaveInFlight;
   }
-  panel.querySelectorAll(".er-item").forEach((item) => {
-    const selectable = item.dataset.virtual !== "true";
-    item.dataset.selected = String(selectable && selectedItems.has(getSelectionKey(item.dataset.package, item.dataset.name)));
-    item.draggable = multiSelectMode && selectable && !editSaveInFlight;
-    item.title = multiSelectMode && selectable ? `拖动调整同一表情包内顺序；点击选择：${item.dataset.name}` : item.dataset.name;
-  });
+  if (reconcileItems) {
+    panel.querySelectorAll(".er-item").forEach((item) => {
+      const selectable = item.dataset.virtual !== "true";
+      item.dataset.selected = String(selectable && selectedItems.has(getSelectionKey(item.dataset.package, item.dataset.name)));
+      item.draggable = multiSelectMode && selectable && !editSaveInFlight;
+      item.title = multiSelectMode && selectable ? `拖动调整同一表情包内顺序；点击选择：${item.dataset.name}` : item.dataset.name;
+    });
+  }
   updateActivePackTitle();
 }
 
@@ -1110,7 +1590,7 @@ function exitMultiSelectMode() {
   if (!snapshot || !panel?.isConnected) return updateMultiSelectUi();
   activePackName = previousActive || activePackName;
   chooseValidActivePack();
-  renderPanel({ jumpToActive: false });
+  renderPanel();
 }
 
 function cancelEditSession(event, { restore = true } = {}) {
@@ -1154,7 +1634,7 @@ function enterEditSession() {
   resetEditBaselinesFromSnapshot();
   if (isVirtualGroupId(activePackName)) activePackName = editDraftPackOrder[0] || "";
   chooseValidActivePack();
-  renderPanel({ jumpToActive: false });
+  renderPanel();
 }
 
 function toggleMultiSelectMode(event) {
@@ -1171,7 +1651,8 @@ function toggleSelectedItem(item) {
   const key = getSelectionKey(identity.package, identity.name);
   if (selectedItems.has(key)) selectedItems.delete(key);
   else selectedItems.set(key, identity);
-  updateMultiSelectUi();
+  item.dataset.selected = String(selectedItems.has(key));
+  updateMultiSelectUi({ reconcileItems: false });
 }
 
 function handleItemDragStart(event) {
@@ -1222,8 +1703,9 @@ function handleItemDragOver(event) {
   }
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-  clearDropIndicators();
   const rect = target.getBoundingClientRect();
+  if (dropIndicatorItem !== target) clearDropIndicators();
+  dropIndicatorItem = target;
   target.dataset.dropPosition = event.clientX < rect.left + rect.width / 2 ? "before" : "after";
 }
 
@@ -1253,13 +1735,13 @@ function handleItemDrop(event) {
   const originalOrder = editOriginalOrders.get(packageName);
   if (ordersEqual(md5Order, originalOrder)) editDraftOrders.delete(packageName);
   else editDraftOrders.set(packageName, md5Order);
-  updateMultiSelectUi();
+  updateMultiSelectUi({ reconcileItems: false });
   showToast(editDraftOrders.has(packageName) ? "顺序已调整，点击完成保存" : "已恢复这个表情包的原顺序");
 }
 
 function handleItemDragEnd() {
   clearDropIndicators();
-  panel?.querySelectorAll?.('.er-item[data-dragging="true"]')?.forEach?.((item) => delete item.dataset.dragging);
+  if (dragState?.item) delete dragState.item.dataset.dragging;
   transparentDragImage?.remove?.();
   transparentDragImage = null;
   dragState = null;
@@ -1291,7 +1773,8 @@ function updatePackDraftOrderFromRail() {
     const folder = folders.get(name);
     if (folder) content.appendChild(folder);
   });
-  updateMultiSelectUi();
+  scheduleFolderPositionRefresh();
+  updateMultiSelectUi({ reconcileItems: false });
 }
 
 function handlePackPointerDown(event) {
@@ -1393,7 +1876,7 @@ async function completeEditSession(event) {
     clearEditSessionState();
     editPreviousActivePackName = "";
     chooseValidActivePack();
-    renderPanel({ jumpToActive: false });
+    renderPanel();
     const savedCount = result.savedPackages.length + (result.packOrderSaved ? 1 : 0);
     showToast(`已保存 ${savedCount} 项排序`);
   } else {
@@ -1583,23 +2066,27 @@ async function handlePanelClick(event) {
     return;
   }
   try {
+    recentUseInFlight = true;
     await window.emoRepoLL.recordUse({ package: item.dataset.package, name: item.dataset.name });
   } catch (error) {
     log("recent.writeFailed", { message: error?.message || String(error) });
+  } finally {
+    recentUseInFlight = false;
   }
-  closePanel();
+  closePanel("item-inserted");
 }
 
 function setActivePack(packName, { scrollRail = true } = {}) {
-  const folder = Array.from(panel?.querySelectorAll?.(".er-folder") || []).find((candidate) => candidate.dataset.pack === packName);
+  const folder = folderElements.get(packName);
   if (!folder) return;
   activePackName = packName;
-  panel.querySelectorAll(".er-tab").forEach((tab) => {
-    tab.dataset.active = String(tab.dataset.pack === packName);
-  });
+  if (activeTabElement && activeTabElement !== tabElements.get(packName)) activeTabElement.dataset.active = "false";
+  activeTabElement = tabElements.get(packName) || null;
+  if (activeTabElement) activeTabElement.dataset.active = "true";
   updateActivePackTitle();
-  const railItem = Array.from(panel.querySelectorAll(".er-tabs > .er-tab")).find((tab) => tab.dataset.pack === packName);
-  if (scrollRail) railItem?.scrollIntoView?.({ block: "nearest" });
+  if (scrollRail && activeTabElement?.parentElement?.classList?.contains("er-tabs")) {
+    activeTabElement.scrollIntoView?.({ block: "nearest" });
+  }
 }
 
 function getScrollTopForFolder(content, folder, offset = 0) {
@@ -1608,17 +2095,43 @@ function getScrollTopForFolder(content, folder, offset = 0) {
   return Math.max(folderRect.top - contentRect.top + content.scrollTop - offset, 0);
 }
 
+function scrollContentInstantly(content, top) {
+  if (typeof content?.scrollTo === "function") {
+    try {
+      content.scrollTo({ top, behavior: "instant" });
+      return;
+    } catch {
+      // Older Chromium versions do not accept the instant keyword.
+    }
+  }
+  const previousScrollBehavior = content.style.scrollBehavior;
+  content.style.scrollBehavior = "auto";
+  content.scrollTop = top;
+  content.style.scrollBehavior = previousScrollBehavior;
+}
+
 function jumpToPack(packName, smooth = true) {
   const content = panel?.querySelector?.(".er-content");
-  const folder = Array.from(content?.querySelectorAll?.(".er-folder") || []).find((candidate) => candidate.dataset.pack === packName);
+  const folder = folderElements.get(packName);
   if (!content || !folder) return;
+  hydrateFolder(folder);
+  preloadFolderViewport(folder, content);
   setActivePack(packName);
   const top = Math.min(getScrollTopForFolder(content, folder, 8), Math.max(content.scrollHeight - content.clientHeight, 0));
   pendingJumpPackName = packName;
   pendingJumpUntil = performance.now() + (smooth ? 800 : 80);
   pendingJumpScrollTop = top;
-  if (typeof content.scrollTo === "function") content.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
-  else content.scrollTop = top;
+  if (smooth && typeof content.scrollTo === "function") content.scrollTo({ top, behavior: "smooth" });
+  else {
+    scrollContentInstantly(content, top);
+    requestAnimationFrame(() => {
+      if (pendingJumpPackName !== packName || !folder.isConnected || !content.isConnected) return;
+      const correctedTop = Math.min(getScrollTopForFolder(content, folder, 8), Math.max(content.scrollHeight - content.clientHeight, 0));
+      if (Math.abs(content.scrollTop - correctedTop) <= 1) return;
+      scrollContentInstantly(content, correctedTop);
+      pendingJumpScrollTop = correctedTop;
+    });
+  }
   log("pack.jump", { package: packName, top, smooth });
 }
 
@@ -1631,11 +2144,13 @@ function clearPendingPackJump() {
 function syncActivePackFromScroll() {
   activePackSyncTimer = null;
   const content = panel?.querySelector?.(".er-content");
-  const folders = Array.from(content?.querySelectorAll?.(".er-folder") || []);
-  if (!content || !folders.length) return;
+  if (!content || !folderPositions.length) {
+    scheduleFolderPositionRefresh();
+    return;
+  }
   if (pendingJumpPackName && performance.now() < pendingJumpUntil) {
     const pendingName = pendingJumpPackName;
-    const pendingFolder = folders.find((folder) => folder.dataset.pack === pendingName);
+    const pendingFolder = folderElements.get(pendingName);
     if (pendingFolder && Math.abs(content.scrollTop - pendingJumpScrollTop) > 2) {
       setActivePack(pendingJumpPackName);
       return;
@@ -1647,14 +2162,19 @@ function syncActivePackFromScroll() {
     }
   }
   clearPendingPackJump();
-  const contentRect = content.getBoundingClientRect();
-  const threshold = contentRect.top + Math.min(48, contentRect.height * 0.15);
-  let active = folders[0];
-  folders.forEach((folder) => {
-    if (folder.getBoundingClientRect().top <= threshold) active = folder;
-  });
-  if (content.scrollTop + content.clientHeight >= content.scrollHeight - 2) active = folders.at(-1);
-  if (active) setActivePack(active.dataset.pack);
+  const threshold = content.scrollTop + Math.min(48, content.clientHeight * 0.15);
+  let active = folderPositions[0];
+  let low = 0;
+  let high = folderPositions.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (folderPositions[middle].top <= threshold) {
+      active = folderPositions[middle];
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  if (content.scrollTop + content.clientHeight >= content.scrollHeight - 2) active = folderPositions.at(-1);
+  if (active) setActivePack(active.packageName);
 }
 
 function handlePanelScroll() {
@@ -2345,32 +2865,46 @@ document.addEventListener("pointerdown", (event) => {
   if (event.button !== 2) clearPendingImageContext();
   if (event.button === 0) closePanelFromOutside(event);
 }, true);
-document.addEventListener("focusin", closePanelFromOutside, true);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && panel?.dataset.open === "true") closePanel();
+  if (event.key === "Escape" && panel?.dataset.open === "true") closePanel("escape");
 }, true);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) closePanel();
+  if (document.hidden) closePanel("document-hidden");
 });
-window.addEventListener("blur", closePanel);
+window.addEventListener("blur", () => closePanel("window-blur"));
 window.addEventListener("resize", () => {
   if (panel?.dataset.open === "true") {
     hideEmoticonPreview();
     updatePanelGeometry();
+    updateFolderPlaceholderHeights();
+    scheduleFolderPositionRefresh();
+    startPanelObservers();
   }
 });
 globalThis.navigation?.addEventListener?.("navigatesuccess", handleNavigationSuccess);
 window.emoRepoLL?.onConfigChanged?.((value) => {
   config = value;
   snapshot = null;
+  invalidateVirtualGroups();
+  panelContentDirty = true;
+  schedulePanelWarmup();
 });
 window.emoRepoLL?.onRepositoryChanged?.((value) => {
   if (value?.reason && value.reason === internalRepositoryMutationReason) return;
   if (value?.reason === "reorder-emoticons" && editSaveInFlight && pendingReorderPackages.has(value?.result?.package)) return;
   if (value?.reason === "reorder-packs" && editSaveInFlight) return;
+  if (value?.reason === "recent-use" && applyRecentSnapshot(value.recent, value.repositoryRevision)) {
+    if (panel?.dataset.open === "true" && !recentUseInFlight) {
+      renderPanel();
+      panelContentDirty = false;
+    }
+    return;
+  }
   const discardedDraft = hasEditDraft();
   if (multiSelectMode) clearEditSessionState();
   snapshot = null;
+  invalidateVirtualGroups();
+  panelContentDirty = true;
   if (panel?.dataset.open === "true") {
     refreshPanel().then(() => {
       if (discardedDraft) showToast("仓库已更新，未保存的排序已取消");

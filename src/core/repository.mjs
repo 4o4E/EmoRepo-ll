@@ -208,6 +208,59 @@ function listPackDirectoryNames(root) {
   return names.sort(compareUnicode);
 }
 
+function statRevision(path) {
+  try {
+    const value = statSync(path, { bigint: true });
+    const type = value.isDirectory() ? "directory" : value.isFile() ? "file" : "other";
+    const modified = value.mtimeNs ?? BigInt(Math.trunc(Number(value.mtimeMs) * 1_000_000));
+    return `${type}:${value.size}:${modified}`;
+  } catch (error) {
+    if (error?.code === "ENOENT") return "missing";
+    throw error;
+  }
+}
+
+export function getRepositoryRevision(repositoryPath) {
+  if (typeof repositoryPath !== "string" || !repositoryPath.trim()) protocolFail("repository path is not configured");
+  const root = resolve(repositoryPath);
+  let rootStat;
+  try {
+    rootStat = statSync(root);
+  } catch (error) {
+    throw new ProtocolError(`repository path is unavailable: ${root}`, { cause: error });
+  }
+  if (!rootStat.isDirectory()) protocolFail(`repository path is not a directory: ${root}`);
+
+  const entries = readdirSync(root, { withFileTypes: true });
+  const packNames = entries
+    .filter((entry) => entry.isDirectory() && entry.name !== ".git" && entry.name !== RECENT_DIRECTORY && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .sort(compareUnicode);
+  const recentPath = join(root, RECENT_DIRECTORY);
+  const recentNames = existsSync(recentPath)
+    ? readdirSync(recentPath, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".csv"))
+      .map((entry) => entry.name)
+      .sort(compareUnicode)
+    : [];
+
+  return JSON.stringify({
+    rootIndex: statRevision(join(root, ROOT_INDEX)),
+    transactions: [
+      TRANSACTION_DIRECTORY,
+      TRANSACTION_PREPARING_DIRECTORY,
+      TRANSACTION_COMPLETED_DIRECTORY,
+    ].map((name) => [name, statRevision(join(root, name))]),
+    packs: packNames.map((name) => [
+      name,
+      statRevision(join(root, name)),
+      statRevision(join(root, name, ROOT_INDEX)),
+    ]),
+    recentDirectory: statRevision(recentPath),
+    recent: recentNames.map((name) => [name, statRevision(join(recentPath, name))]),
+  });
+}
+
 function assertRootMatchesDirectories(rootRecords, directoryNames) {
   const indexed = new Set(rootRecords.map((record) => record.name));
   const actual = new Set(directoryNames);
@@ -278,6 +331,12 @@ function loadRecent(root, packs) {
     return item ? [{ ...item, usedAt: record.time }] : [];
   });
   return { records, items, files: fileNames };
+}
+
+export function loadRepositoryRecent(repositoryPath, snapshot) {
+  if (typeof repositoryPath !== "string" || !repositoryPath.trim()) protocolFail("repository path is not configured");
+  if (!Array.isArray(snapshot?.packs)) protocolFail("repository snapshot packs are unavailable");
+  return loadRecent(resolve(repositoryPath), snapshot.packs);
 }
 
 export function loadRepositorySnapshot(repositoryPath) {

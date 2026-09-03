@@ -4,6 +4,7 @@ const { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } = requir
 const { randomBytes } = require("node:crypto");
 const { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
+const { performance } = require("node:perf_hooks");
 
 const CHANNEL = "EmoRepo.ll";
 const pluginInfo = globalThis.LiteLoader?.plugins?.emorepo_ll;
@@ -24,6 +25,8 @@ const defaultConfig = Object.freeze({
 
 let config = loadConfig();
 let lastSnapshot = null;
+let lastSnapshotRevision = "";
+let lastSnapshotRoot = "";
 let periodicGitTimer = null;
 let recentGitTimer = null;
 let repositoryGitTimer = null;
@@ -124,7 +127,7 @@ async function validateAndSaveConfig(nextValue) {
   config = next;
   getOrCreateDeviceId();
   atomicWriteJson(configPath, config);
-  lastSnapshot = null;
+  invalidateSnapshotCache();
   setupGitTimers();
   broadcast(`${CHANNEL}.configChanged`, toTransport(config));
   return toTransport(config);
@@ -149,8 +152,37 @@ function broadcast(channel, payload) {
 
 async function loadSnapshot() {
   const { repository } = await coreReady;
+  const startedAt = performance.now();
+  let revision = repository.getRepositoryRevision(config.repositoryPath);
+  const revisionFinishedAt = performance.now();
+  const cacheHit = Boolean(
+    lastSnapshot
+    && lastSnapshotRoot === config.repositoryPath
+    && lastSnapshotRevision === revision,
+  );
+  if (cacheHit) {
+    console.log("[EmoRepo-ll] repository snapshot cache hit", {
+      revisionMs: Math.round((revisionFinishedAt - startedAt) * 10) / 10,
+      counts: lastSnapshot.counts,
+    });
+    return { ...toTransport(lastSnapshot), repositoryRevision: lastSnapshotRevision };
+  }
   lastSnapshot = repository.loadRepositorySnapshot(config.repositoryPath);
-  return toTransport(lastSnapshot);
+  revision = repository.getRepositoryRevision(config.repositoryPath);
+  lastSnapshotRoot = config.repositoryPath;
+  lastSnapshotRevision = revision;
+  console.log("[EmoRepo-ll] repository snapshot loaded", {
+    revisionMs: Math.round((revisionFinishedAt - startedAt) * 10) / 10,
+    loadMs: Math.round((performance.now() - revisionFinishedAt) * 10) / 10,
+    counts: lastSnapshot.counts,
+  });
+  return { ...toTransport(lastSnapshot), repositoryRevision: lastSnapshotRevision };
+}
+
+function invalidateSnapshotCache() {
+  lastSnapshot = null;
+  lastSnapshotRevision = "";
+  lastSnapshotRoot = "";
 }
 
 function getGitSyncState(extra = {}) {
@@ -182,7 +214,7 @@ async function runGitSync(reason, { force = false } = {}) {
   };
   broadcast(`${CHANNEL}.gitStatus`, getGitSyncState());
   try {
-    const { gitSync } = await coreReady;
+    const { gitSync, repository } = await coreReady;
     const result = await gitSync.syncGitRepository(config.repositoryPath, { commitMessage: config.commitMessage });
     gitSyncState = {
       ...gitSyncState,
@@ -195,9 +227,19 @@ async function runGitSync(reason, { force = false } = {}) {
       clearTimeout(recentGitTimer);
       recentGitTimer = null;
     }
-    lastSnapshot = null;
-    broadcast(`${CHANNEL}.repositoryChanged`, { reason: "git-sync" });
-    return getGitSyncState({ success: true, ...result.status });
+    let repositoryChanged = true;
+    if (lastSnapshot && lastSnapshotRoot === config.repositoryPath) {
+      try {
+        repositoryChanged = repository.getRepositoryRevision(config.repositoryPath) !== lastSnapshotRevision;
+      } catch {
+        repositoryChanged = true;
+      }
+    }
+    if (repositoryChanged) {
+      invalidateSnapshotCache();
+      broadcast(`${CHANNEL}.repositoryChanged`, { reason: "git-sync" });
+    }
+    return getGitSyncState({ success: true, ...result.status, repositoryChanged });
   } catch (error) {
     gitSyncState = {
       ...gitSyncState,
@@ -244,7 +286,7 @@ function scheduleRepositoryGitSync() {
 }
 
 function repositoryMutationCompleted(reason, result) {
-  lastSnapshot = null;
+  invalidateSnapshotCache();
   scheduleRepositoryGitSync();
   broadcast(`${CHANNEL}.repositoryChanged`, { reason, result: toTransport(result) });
   return toTransport(result);
@@ -270,6 +312,11 @@ ipcMain.handle(`${CHANNEL}.selectRepository`, async (event) => {
 });
 
 ipcMain.handle(`${CHANNEL}.loadRepository`, async () => loadSnapshot());
+
+ipcMain.handle(`${CHANNEL}.getRepositoryRevision`, async () => {
+  const { repository } = await coreReady;
+  return repository.getRepositoryRevision(config.repositoryPath);
+});
 
 ipcMain.handle(`${CHANNEL}.getGitStatus`, async () => refreshGitStatus());
 
@@ -485,17 +532,39 @@ ipcMain.handle(`${CHANNEL}.deletePack`, async (_event, request) => {
 ipcMain.handle(`${CHANNEL}.recordUse`, async (_event, identity) => {
   const { repository } = await coreReady;
   if (!config.repositoryPath) throw new Error("repository path is not configured");
+  const usedAt = Date.now();
   const result = repository.recordRecentUse(
     config.repositoryPath,
     getOrCreateDeviceId(),
     config.recentLimit,
     identity?.package,
     identity?.name,
-    Date.now(),
+    usedAt,
   );
-  lastSnapshot = null;
+  let recent = null;
+  if (lastSnapshot && lastSnapshotRoot === config.repositoryPath) {
+    try {
+      recent = repository.loadRepositoryRecent(config.repositoryPath, lastSnapshot);
+      lastSnapshot.recent = recent;
+      lastSnapshot.counts.recentFiles = recent.files.length;
+      lastSnapshot.counts.recentRecords = recent.records.length;
+      lastSnapshotRevision = repository.getRepositoryRevision(config.repositoryPath);
+    } catch (error) {
+      console.error("[EmoRepo-ll] failed to refresh cached recent snapshot", error);
+      recent = null;
+      invalidateSnapshotCache();
+    }
+  } else invalidateSnapshotCache();
   scheduleRecentGitSync();
-  broadcast(`${CHANNEL}.repositoryChanged`, { reason: "recent-use", identity: toTransport(identity) });
+  if (result.recorded) {
+    broadcast(`${CHANNEL}.repositoryChanged`, {
+      reason: "recent-use",
+      identity: toTransport(identity),
+      usedAt,
+      recent: recent ? toTransport(recent) : null,
+      repositoryRevision: recent ? lastSnapshotRevision : "",
+    });
+  }
   return toTransport(result);
 });
 

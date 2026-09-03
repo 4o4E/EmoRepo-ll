@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld(
     updateConfig: (value) => ipcRenderer.invoke(`${CHANNEL}.updateConfig`, value),
     selectRepository: () => ipcRenderer.invoke(`${CHANNEL}.selectRepository`),
     loadRepository: () => ipcRenderer.invoke(`${CHANNEL}.loadRepository`),
+    getRepositoryRevision: () => ipcRenderer.invoke(`${CHANNEL}.getRepositoryRevision`),
     recordUse: (identity) => ipcRenderer.invoke(`${CHANNEL}.recordUse`, identity),
     getGitStatus: () => ipcRenderer.invoke(`${CHANNEL}.getGitStatus`),
     syncGit: () => ipcRenderer.invoke(`${CHANNEL}.syncGit`),

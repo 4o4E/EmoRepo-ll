@@ -8,6 +8,8 @@ import {
   deleteEmoticon,
   deletePack,
   importEmoticonFile,
+  getRepositoryRevision,
+  loadRepositoryRecent,
   loadRepositorySnapshot,
   moveEmoticon,
   recordRecentUse,
@@ -24,6 +26,51 @@ function createPack(root, name, records, existingFiles = []) {
   writeFileSync(join(path, "index.jsonl"), records, "utf8");
   existingFiles.forEach((file) => writeFileSync(join(path, file), "image"));
 }
+
+test("repository revision stays stable and changes for index, image and recent updates", () => {
+  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  try {
+    writeFileSync(join(root, "index.jsonl"), '{"name":"pack"}\n', "utf8");
+    createPack(root, "pack", "", []);
+    const initial = getRepositoryRevision(root);
+    assert.equal(getRepositoryRevision(root), initial);
+
+    writeFileSync(join(root, "pack", "index.jsonl"), '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":1}\n', "utf8");
+    const afterIndex = getRepositoryRevision(root);
+    assert.notEqual(afterIndex, initial);
+
+    writeFileSync(join(root, "pack", "a.png"), "image", "utf8");
+    const afterImage = getRepositoryRevision(root);
+    assert.notEqual(afterImage, afterIndex);
+
+    mkdirSync(join(root, "recent"));
+    writeFileSync(join(root, "recent", "desktop.csv"), "package,name,time\npack,a.png,2\n", "utf8");
+    const afterRecent = getRepositoryRevision(root);
+    assert.notEqual(afterRecent, afterImage);
+
+    mkdirSync(join(root, ".emorepo-pack-transaction"));
+    assert.notEqual(getRepositoryRevision(root), afterRecent);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reloads only recent data against an existing repository snapshot", () => {
+  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  try {
+    writeFileSync(join(root, "index.jsonl"), '{"name":"pack"}\n', "utf8");
+    createPack(root, "pack", '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":1}\n', ["a.png"]);
+    const snapshot = loadRepositorySnapshot(root);
+    assert.deepEqual(snapshot.recent.items, []);
+
+    recordRecentUse(root, "desktop", 30, "pack", "a.png", 2);
+    const recent = loadRepositoryRecent(root, snapshot);
+    assert.deepEqual(recent.items.map((item) => [item.package, item.name, item.usedAt]), [["pack", "a.png", 2]]);
+    assert.deepEqual(snapshot.recent.items, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("loads root order, collapsed group, missing images and merged recent files", () => {
   const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
