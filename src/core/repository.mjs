@@ -545,6 +545,26 @@ export function createPack(repositoryPath, packageName) {
   }
 }
 
+export function createPackAndMoveEmoticons(repositoryPath, packageName, items, deviceId = "") {
+  createPack(repositoryPath, packageName);
+  const results = [];
+  for (const item of items) {
+    try {
+      moveEmoticon(repositoryPath, item.package, item.name, packageName, deviceId);
+      results.push({ ...item, success: true });
+    } catch (error) {
+      results.push({ ...item, success: false, error: error?.message || String(error) });
+    }
+  }
+  const succeeded = results.filter((item) => item.success).length;
+  const result = { success: succeeded === results.length, succeeded, failed: results.length - succeeded, results, targetPackage: packageName };
+  if (!succeeded) {
+    deletePack(repositoryPath, packageName);
+    return { ...result, rolledBack: true };
+  }
+  return result;
+}
+
 function findItem(root, packageName, itemName) {
   const snapshot = loadRepositorySnapshot(root);
   const safePackage = requireSafePackName(packageName, "pack name");

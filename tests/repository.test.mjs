@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   createPack as createRepositoryPack,
+  createPackAndMoveEmoticons,
   deleteEmoticon,
   deletePack,
   importEmoticonFile,
@@ -192,6 +193,39 @@ test("manages emoticons while preserving index and current-device recent semanti
     deleteEmoticon(root, "target", "a.png", "desktop");
     assert.equal(existsSync(join(root, "target", "a.png")), false);
     assert.equal(readFileSync(join(root, "recent", "desktop.csv"), "utf8"), "package,name,time\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("creates a pack for selected emoticons and keeps only successful partial moves", () => {
+  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  try {
+    writeFileSync(join(root, "index.jsonl"), '{"name":"one"}\n{"name":"two"}\n', "utf8");
+    createPack(root, "one", '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":1}\n', ["a.png"]);
+    createPack(root, "two", '{"name":"b.png","md5":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ext":"png","time":2}\n', ["b.png"]);
+
+    const moved = createPackAndMoveEmoticons(root, "selected", [
+      { package: "one", name: "a.png" },
+      { package: "two", name: "b.png" },
+    ]);
+    assert.equal(moved.succeeded, 2);
+    assert.equal(moved.failed, 0);
+    assert.deepEqual(loadRepositorySnapshot(root).packs.find((pack) => pack.name === "selected").items.map((item) => item.name), ["b.png", "a.png"]);
+
+    const partial = createPackAndMoveEmoticons(root, "partial", [
+      { package: "selected", name: "a.png" },
+      { package: "one", name: "missing.png" },
+    ]);
+    assert.equal(partial.succeeded, 1);
+    assert.equal(partial.failed, 1);
+    assert.equal(existsSync(join(root, "partial", "a.png")), true);
+
+    const failed = createPackAndMoveEmoticons(root, "unused", [{ package: "one", name: "missing.png" }]);
+    assert.equal(failed.succeeded, 0);
+    assert.equal(failed.rolledBack, true);
+    assert.equal(existsSync(join(root, "unused")), false);
+    assert.equal(readFileSync(join(root, "index.jsonl"), "utf8").includes('"name":"unused"'), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -194,6 +194,7 @@ function injectStyle() {
     body.q-theme-tokens-dark .emorepo-ll-settings { --er-control-bg: var(--bg_top_light, #292b2f); --er-panel-bg: var(--fill_light_primary, #232529); --er-border: var(--border_dark, rgb(255 255 255 / 15%)); color-scheme: dark; }
     .emorepo-ll-picker-backdrop { position: fixed; inset: 0; z-index: 10040; display: grid; place-items: center; background: rgb(0 0 0 / 35%); }
     .emorepo-ll-picker { width: min(440px, calc(100vw - 32px)); max-height: min(580px, calc(100vh - 48px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 14px; background: var(--bg_bottom_standard, var(--bg_top_standard, #fff)); color: var(--text_primary, #111); box-shadow: 0 18px 54px rgb(0 0 0 / 35%); color-scheme: light dark; }
+    .emorepo-ll-picker [hidden] { display: none !important; }
     .emorepo-ll-picker header { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 14px 16px; font-weight: 600; }
     .emorepo-ll-picker header button { margin-left: auto; border: 0; background: transparent; color: inherit; font-size: 20px; cursor: pointer; }
     .emorepo-ll-picker .er-picker-source { flex: 0 0 auto; min-height: 0; display: grid; justify-items: center; padding: 0 16px 12px; }
@@ -1341,7 +1342,7 @@ function renderChoiceContent(element, choice) {
   element.append(createChoicePreview(choice), label);
 }
 
-function showPanelDialog({ title, message = "", inputValue = null, choices = null, confirmLabel = "确定", danger = false, onConfirm }) {
+function showPanelDialog({ title, message = "", inputValue = null, choices = null, confirmLabel = "确定", danger = false, extraAction = null, onConfirm }) {
   const layer = panel.querySelector(".er-dialog-layer");
   layer.textContent = "";
   const dialog = document.createElement("div");
@@ -1430,6 +1431,14 @@ function showPanelDialog({ title, message = "", inputValue = null, choices = nul
   const confirm = contextButton(confirmLabel, "dialog-confirm", { danger });
   confirm.className = "er-dialog-confirm";
   const close = () => { layer.dataset.open = "false"; layer.textContent = ""; };
+  if (extraAction) {
+    const extra = contextButton(extraAction.label, "dialog-extra");
+    extra.addEventListener("click", () => {
+      close();
+      extraAction.onClick();
+    });
+    actions.appendChild(extra);
+  }
   cancel.addEventListener("click", close);
   confirm.addEventListener("click", async () => {
     confirm.disabled = true;
@@ -1905,12 +1914,38 @@ function showBatchMoveDialog(event) {
       icon: pack.icon,
     })),
     confirmLabel: "移动",
+    extraAction: { label: "新建表情包", onClick: showBatchNewPackDialog },
     onConfirm: async (targetPackage) => {
       const result = await window.emoRepoLL.moveEmoticonsBatch({ items, targetPackage });
       exitMultiSelectMode();
       await refreshPanel();
       const suffix = result.failed ? `，${result.failed} 个失败` : (result.skipped ? `，${result.skipped} 个已在目标包` : "");
       showToast(`已移动 ${result.succeeded} 个${suffix}`, result.failed && !result.succeeded ? "error" : "success");
+    },
+  });
+}
+
+function showBatchNewPackDialog(event) {
+  event?.stopPropagation?.();
+  if (hasEditDraft()) {
+    showToast("请先完成或取消排序", "error");
+    return;
+  }
+  const items = Array.from(selectedItems.values());
+  if (!items.length) return;
+  showPanelDialog({
+    title: `新建表情包并移动 ${items.length} 个表情`,
+    message: "新表情包会追加到仓库末尾；部分移动失败时会保留已移入的表情。",
+    inputValue: "",
+    confirmLabel: "创建并移动",
+    onConfirm: async (targetPackage) => {
+      if (!targetPackage) throw new Error("表情包名称不能为空");
+      const result = await window.emoRepoLL.createPackAndMoveBatch({ items, targetPackage });
+      if (!result.succeeded) throw new Error(result.results?.[0]?.error || "所选表情均未能移动，新表情包已撤销");
+      exitMultiSelectMode();
+      await refreshPanel();
+      showToast(`已移动 ${result.succeeded} 个到 ${targetPackage}${result.failed ? `，${result.failed} 个失败` : ""}`,
+        result.failed ? "error" : "success");
     },
   });
 }
@@ -2610,6 +2645,27 @@ function clearPendingImageContext() {
   pendingContextTimer = null;
 }
 
+function findOriginalImageDownloader(elements, sourcePath) {
+  const seen = new Set();
+  for (const element of elements) {
+    const components = [
+      ...(Array.isArray(element.__VUE__) ? element.__VUE__ : []),
+      element.__vueParentComponent,
+    ];
+    for (const component of components) {
+      for (let current = component, depth = 0; current && depth < 8; current = current.parent, depth += 1) {
+        if (seen.has(current)) continue;
+        seen.add(current);
+        const proxy = current.proxy;
+        if (proxy?.picData?.sourcePath === sourcePath && typeof proxy.getOriPic === "function") {
+          return () => proxy.getOriPic();
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function captureContextImage(event) {
   clearPendingImageContext();
   const target = event.target instanceof Element ? event.target : null;
@@ -2640,8 +2696,11 @@ function captureContextImage(event) {
     image?.marketFaceElement?.staticFacePath ||
     "";
   if (!sourcePath) return;
+  const displayedImage = imageElement.matches("img") ? imageElement : imageElement.querySelector("img");
   pendingImageContext = {
     sourcePath,
+    previewUrl: displayedImage?.currentSrc || displayedImage?.src || "",
+    downloadOriginal: findOriginalImageDownloader(pathElements, sourcePath),
     capturedAt: performance.now(),
     clientX: event.clientX,
     clientY: event.clientY,
@@ -2718,12 +2777,11 @@ function installImportMenu(menu) {
   else item.textContent = "添加到 EmoRepo";
   const icon = item.querySelector(".q-icon");
   if (icon) icon.innerHTML = LOCAL_EMOTICON_ICON;
-  const sourcePath = context.sourcePath;
   item.addEventListener("click", (event) => {
     event.stopPropagation();
     event.preventDefault();
     menu.remove();
-    showImportPicker(sourcePath);
+    showImportPicker(context);
   });
   menu.appendChild(item);
   const afterPlusOne = positionImportMenuItem(menu, item);
@@ -2747,8 +2805,9 @@ function handleImportPickerEscape(event) {
   if (event.type === "keyup") importPickerEscapePending = false;
 }
 
-async function showImportPicker(sourcePath) {
+async function showImportPicker(context) {
   closeImportPicker();
+  const { sourcePath, previewUrl, downloadOriginal } = context;
   const backdrop = document.createElement("div");
   backdrop.className = "emorepo-ll-picker-backdrop";
   backdrop.innerHTML = '<section class="emorepo-ll-picker"><header><span>添加到 EmoRepo</span><button type="button" aria-label="关闭">×</button></header><div class="er-picker-source"></div><div class="er-picker-list"></div><div class="er-picker-status">正在读取表情包…</div></section>';
@@ -2758,21 +2817,69 @@ async function showImportPicker(sourcePath) {
   const status = backdrop.querySelector(".er-picker-status");
   const sourceImage = document.createElement("img");
   sourceImage.className = "er-picker-source-image";
-  sourceImage.src = toLocalUrl(sourcePath);
+  sourceImage.src = previewUrl || toLocalUrl(sourcePath);
   sourceImage.alt = "图片预览";
+  const previewFallback = document.createElement("span");
+  previewFallback.className = "er-picker-source-fallback";
+  previewFallback.textContent = "无法预览";
+  previewFallback.hidden = true;
   sourceImage.addEventListener("error", () => {
-    const fallback = document.createElement("span");
-    fallback.className = "er-picker-source-fallback";
-    fallback.textContent = "无法预览";
-    sourceImage.replaceWith(fallback);
-  }, { once: true });
-  source.appendChild(sourceImage);
+    sourceImage.hidden = true;
+    previewFallback.hidden = false;
+  });
+  sourceImage.addEventListener("load", () => {
+    sourceImage.hidden = false;
+    previewFallback.hidden = true;
+  });
+  source.append(sourceImage, previewFallback);
   const close = () => closeImportPicker(backdrop);
   backdrop.addEventListener("mousedown", (event) => {
     if (event.target === backdrop) close();
   });
   backdrop.querySelector("header button").addEventListener("click", close);
   document.body.appendChild(backdrop);
+  let sourceReady = false;
+  let sourcePreparing = false;
+  const setPackButtonsDisabled = (disabled) => {
+    list.querySelectorAll("button.er-picker-item").forEach((button) => { button.disabled = disabled; });
+  };
+  const prepareSource = async () => {
+    if (sourcePreparing || sourceReady || !backdrop.isConnected) return;
+    sourcePreparing = true;
+    status.textContent = "正在准备原图…";
+    try {
+      let probe = await window.emoRepoLL.probeImportSource({ sourcePath });
+      if (!probe.ready) {
+        if (!downloadOriginal) throw new Error("QQ 图片下载入口不可用，请在 QQ 中查看原图后重试");
+        await Promise.race([
+          Promise.resolve().then(downloadOriginal),
+          new Promise((_resolve, reject) => setTimeout(() => reject(new Error("原图下载超时，请重试")), 30000)),
+        ]);
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+          probe = await window.emoRepoLL.probeImportSource({ sourcePath });
+          if (probe.ready) break;
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+      }
+      if (!probe.ready) throw new Error("原图尚未保存到本地，请重试");
+      sourceReady = true;
+      if (sourceImage.isConnected) {
+        sourceImage.removeAttribute("src");
+        sourceImage.src = toLocalUrl(sourcePath);
+      }
+      setPackButtonsDisabled(false);
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = `${error?.message || String(error)} `;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "重试";
+      retry.addEventListener("click", prepareSource);
+      status.appendChild(retry);
+    } finally {
+      sourcePreparing = false;
+    }
+  };
   try {
     const current = await window.emoRepoLL.loadRepository();
     list.textContent = "";
@@ -2780,6 +2887,7 @@ async function showImportPicker(sourcePath) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "er-picker-item";
+      button.disabled = !sourceReady;
       let cover;
       if (pack.icon) {
         cover = document.createElement("img");
@@ -2815,7 +2923,8 @@ async function showImportPicker(sourcePath) {
         button.appendChild(collapsed);
       }
       button.addEventListener("click", async () => {
-        picker.querySelectorAll("button").forEach((candidate) => (candidate.disabled = true));
+        if (!sourceReady) return;
+        setPackButtonsDisabled(true);
         status.textContent = `正在添加到 ${pack.name}…`;
         try {
           const result = await window.emoRepoLL.importFile({ sourcePath, targetPack: pack.name });
@@ -2823,12 +2932,13 @@ async function showImportPicker(sourcePath) {
           setTimeout(close, 700);
         } catch (error) {
           status.textContent = error?.message || String(error);
-          picker.querySelectorAll("button").forEach((candidate) => (candidate.disabled = false));
+          setPackButtonsDisabled(false);
         }
       });
       list.appendChild(button);
     }
     status.textContent = current.packs.length ? "" : "仓库中没有可写入的表情包。";
+    if (current.packs.length) prepareSource();
   } catch (error) {
     status.textContent = error?.message || String(error);
   }

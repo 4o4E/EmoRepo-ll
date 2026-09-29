@@ -2,7 +2,7 @@
 
 const { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } = require("electron");
 const { randomBytes } = require("node:crypto");
-const { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const { performance } = require("node:perf_hooks");
 
@@ -334,6 +334,16 @@ ipcMain.handle(`${CHANNEL}.importFile`, async (_event, request) => {
   return repositoryMutationCompleted("import", result);
 });
 
+ipcMain.handle(`${CHANNEL}.probeImportSource`, (_event, request) => {
+  if (typeof request?.sourcePath !== "string" || !request.sourcePath) return { ready: false };
+  try {
+    const source = statSync(request.sourcePath);
+    return { ready: source.isFile() && source.size > 0 };
+  } catch {
+    return { ready: false };
+  }
+});
+
 ipcMain.handle(`${CHANNEL}.copyImage`, async (_event, request) => {
   const { repository } = await coreReady;
   if (!config.repositoryPath) throw new Error("repository path is not configured");
@@ -457,6 +467,17 @@ function normalizeBatchItems(items) {
   });
   return Array.from(unique.values());
 }
+
+ipcMain.handle(`${CHANNEL}.createPackAndMoveBatch`, async (_event, request) => {
+  const { repository } = await coreReady;
+  if (!config.repositoryPath) throw new Error("repository path is not configured");
+  const items = normalizeBatchItems(request?.items);
+  const result = repository.createPackAndMoveEmoticons(
+    config.repositoryPath, request?.targetPackage, items, getOrCreateDeviceId(),
+  );
+  if (!result.succeeded) return toTransport(result);
+  return repositoryMutationCompleted("create-pack-and-move-batch", result);
+});
 
 ipcMain.handle(`${CHANNEL}.deleteEmoticonsBatch`, async (_event, request) => {
   const { repository } = await coreReady;
