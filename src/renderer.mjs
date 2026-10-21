@@ -2376,7 +2376,7 @@ function isProseMirrorView(value) {
 }
 
 function findViewInValue(value, seen = new WeakSet(), depth = 0) {
-  if (!value || typeof value !== "object" || seen.has(value) || depth > 6) return null;
+  if (!value || typeof value !== "object" || seen.has(value) || depth > 12) return null;
   if (isProseMirrorView(value)) return value;
   if (value instanceof Node || value === window || value === document) return null;
   seen.add(value);
@@ -2393,6 +2393,19 @@ function findViewInValue(value, seen = new WeakSet(), depth = 0) {
 
 function findProseMirrorView(editor) {
   if (!editor) return null;
+  // QQ 9.9.36 的根 ViewDesc 不再保留 EditorView；实际视图挂在编辑器组件的
+  // vnode.props.editor.config.customPlugins[].editor.view 上。
+  const editorRoot = editor.closest?.(".qq-msg-editor");
+  for (const component of [...(editorRoot?.__VUE__ ?? []), ...(editor.__VUE__ ?? [])]) {
+    if (!component || typeof component !== "object") continue;
+    const plugins = component.vnode?.props?.editor?.config?.customPlugins;
+    if (!Array.isArray(plugins)) continue;
+    for (const plugin of plugins) {
+      const view = plugin?.editor?.view;
+      if (!isProseMirrorView(view)) continue;
+      if (view.dom === editor || editor.contains(view.dom) || view.dom?.contains?.(editor)) return view;
+    }
+  }
   const direct = findViewInValue(editor.pmViewDesc);
   if (direct) return direct;
   for (const element of [editor, editor.closest?.(".qq-msg-editor"), editor.parentElement].filter(Boolean)) {
