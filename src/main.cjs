@@ -1,10 +1,11 @@
 "use strict";
 
-const { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } = require("electron");
+const { BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const { randomBytes } = require("node:crypto");
 const { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const { performance } = require("node:perf_hooks");
+const { copyFileToClipboard } = require("./clipboard.cjs");
 
 const CHANNEL = "EmoRepo.ll";
 const pluginInfo = globalThis.LiteLoader?.plugins?.emorepo_ll;
@@ -351,9 +352,7 @@ ipcMain.handle(`${CHANNEL}.copyImage`, async (_event, request) => {
   const pack = current.packs.find((candidate) => candidate.name === request?.package);
   const path = pack?.items.find((item) => item.name === request?.name)?.path;
   if (!path) throw new Error("表情不存在");
-  const image = nativeImage.createFromPath(path);
-  if (image.isEmpty()) throw new Error("无法读取表情图片");
-  clipboard.writeImage(image);
+  await copyFileToClipboard(path);
   return { success: true };
 });
 
