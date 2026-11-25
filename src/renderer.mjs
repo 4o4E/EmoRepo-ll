@@ -608,6 +608,7 @@ async function refreshPanelNow({ openedAt = performance.now(), source = "refresh
   }
   hideEmoticonPreview();
   stopPanelObservers({ pauseImages: true });
+  const scrollAnchor = element.dataset.open === "true" ? captureContentScroll() : null;
   const content = element.querySelector(".er-content");
   content.innerHTML = '<div class="er-status">正在读取仓库…</div>';
   panelContentDirty = true;
@@ -619,7 +620,7 @@ async function refreshPanelNow({ openedAt = performance.now(), source = "refresh
     snapshot = await window.emoRepoLL.loadRepository();
     const renderStartedAt = performance.now();
     chooseValidActivePack();
-    renderPanel();
+    renderPanel({ scrollAnchor });
     panelContentDirty = false;
     if (element.dataset.open !== "true") warmClosedPanelImages();
     const renderedAt = performance.now();
@@ -789,7 +790,21 @@ function createCollapsedToggle(count) {
   return button;
 }
 
-function renderPanel({ jumpToActive = true } = {}) {
+function captureContentScroll() {
+  const content = panel?.querySelector?.(".er-content");
+  if (!content) return null;
+  const folders = content.querySelectorAll(":scope > .er-folder");
+  if (!folders.length) return null;
+  const top = content.getBoundingClientRect().top;
+  const folder = Array.from(folders).find((candidate) => candidate.getBoundingClientRect().bottom > top);
+  return {
+    packageName: folder?.dataset.pack,
+    offset: folder ? folder.getBoundingClientRect().top - top : 0,
+    scrollTop: content.scrollTop,
+  };
+}
+
+function renderPanel({ jumpToActive = true, scrollAnchor = null } = {}) {
   const tabs = panel.querySelector(".er-tabs");
   const recentSlot = panel.querySelector(".er-recent-slot");
   const collapsedSlot = panel.querySelector(".er-collapsed-slot");
@@ -838,7 +853,14 @@ function renderPanel({ jumpToActive = true } = {}) {
     content.appendChild(empty);
   }
   setActivePack(activePackName, { scrollRail: jumpToActive });
-  if (jumpToActive) jumpToPack(activePackName, false);
+  if (scrollAnchor) {
+    const folder = folderElements.get(scrollAnchor.packageName);
+    const top = folder
+      ? folder.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop - scrollAnchor.offset
+      : scrollAnchor.scrollTop;
+    clearPendingPackJump();
+    scrollContentInstantly(content, top);
+  } else if (jumpToActive) jumpToPack(activePackName, false);
   updateMultiSelectUi();
   startPanelObservers();
 }
@@ -1596,10 +1618,11 @@ function exitMultiSelectMode() {
   const previousActive = editPreviousActivePackName;
   clearEditSessionState();
   editPreviousActivePackName = "";
+  const scrollAnchor = captureContentScroll();
   if (!snapshot || !panel?.isConnected) return updateMultiSelectUi();
   activePackName = previousActive || activePackName;
   chooseValidActivePack();
-  renderPanel();
+  renderPanel({ scrollAnchor });
 }
 
 function cancelEditSession(event, { restore = true } = {}) {
@@ -1882,10 +1905,11 @@ async function completeEditSession(event) {
   }
   const result = await saveEditDraft();
   if (result.success) {
+    const scrollAnchor = captureContentScroll();
     clearEditSessionState();
     editPreviousActivePackName = "";
     chooseValidActivePack();
-    renderPanel();
+    renderPanel({ scrollAnchor });
     const savedCount = result.savedPackages.length + (result.packOrderSaved ? 1 : 0);
     showToast(`已保存 ${savedCount} 项排序`);
   } else {
