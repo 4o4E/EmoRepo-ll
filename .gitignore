@@ -2,6 +2,7 @@ node_modules/
 coverage/
 dist/
 *.log
+.workspace/
 
 # Local agent guidance and machine-specific development evidence
 AGENTS.md
