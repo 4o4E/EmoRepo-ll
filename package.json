@@ -5,7 +5,7 @@
   "description": "Standalone EmoRepo client for LiteLoaderQQNT",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check src/main.cjs && node --check src/clipboard.cjs && node --check src/preload.cjs && node --check src/renderer.mjs && node --check src/core/atomic-file.mjs && node --check src/core/errors.mjs && node --check src/core/git-sync.mjs && node --check src/core/image.mjs && node --check src/core/index-jsonl.mjs && node --check src/core/path-segment.mjs && node --check src/core/recent-csv.mjs && node --check src/core/recently-added.mjs && node --check src/core/repository.mjs && node --check src/core/root-index-jsonl.mjs && node --check src/core/time.mjs"
+    "check": "node --check src/main.cjs && node --check src/clipboard.cjs && node --check src/preload.cjs && node --check src/renderer.mjs && node --check src/core/atomic-file.mjs && node --check src/core/errors.mjs && node --check src/core/git-sync.mjs && node --check src/core/history.mjs && node --check src/core/image.mjs && node --check src/core/index-jsonl.mjs && node --check src/core/index-lines.mjs && node --check src/core/migration.mjs && node --check src/core/path-segment.mjs && node --check src/core/recent-csv.mjs && node --check src/core/recently-added.mjs && node --check src/core/repository.mjs && node --check src/core/root-index-jsonl.mjs && node --check src/core/time.mjs && node --check src/core/usage.mjs && node --check src/core/version.mjs"
   },
   "license": "Apache-2.0"
 }

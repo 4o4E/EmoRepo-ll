@@ -18,20 +18,25 @@ import { createHash } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import { atomicWriteText } from "./atomic-file.mjs";
 import { ProtocolError, protocolFail } from "./errors.mjs";
-import { parseIndexJsonl, serializeIndexJsonl } from "./index-jsonl.mjs";
+import { normalizeLabel, parseIndexJsonl, serializeIndexJsonl } from "./index-jsonl.mjs";
+import { applyChanges, deviceFiles, historyChanges, recordHistory } from "./history.mjs";
+import { readHistories } from "./migration.mjs";
+import {
+  CURRENT_VERSION, hasLegacyPaths, legacyUsageDirectory, MIGRATION_FILE, readVersion,
+  RECENT_DIRECTORY, USAGE_DIRECTORY, VERSION_FILE,
+} from "./version.mjs";
 import { detectImageExtension } from "./image.mjs";
-import { compareUnicode, requireSafePackName, requireSafePathSegment } from "./path-segment.mjs";
-import { mergeRecentRecords, parseRecentCsv, serializeRecentCsv } from "./recent-csv.mjs";
+import { compareUnicode, isReservedPackName, requireSafePackName, requireSafePathSegment } from "./path-segment.mjs";
 import { parseRootIndexJsonl, serializeRootIndexJsonl } from "./root-index-jsonl.mjs";
 
 const ROOT_INDEX = "index.jsonl";
-const RECENT_DIRECTORY = "recent";
 const TRANSACTION_DIRECTORY = ".emorepo-pack-transaction";
 const TRANSACTION_PREPARING_DIRECTORY = ".emorepo-pack-transaction.preparing";
 const TRANSACTION_COMPLETED_DIRECTORY = ".emorepo-pack-transaction.completed";
 const TRANSACTION_MANIFEST = "manifest.properties";
 const TRANSACTION_ROOT_INDEX = "root-index.backup";
 const TRANSACTION_RECENT_DIRECTORY = "recent-backup";
+const TRANSACTION_USAGE_DIRECTORY = "usage-backup";
 const TRANSACTION_PACK_DIRECTORY = "pack";
 const TRANSACTION_PACK_INDEX = "pack-index.backup";
 const TRANSACTION_DELETED_DIRECTORY = "deleted";
@@ -50,8 +55,10 @@ function getPackDirectory(root, name) {
 function getRootRecords(root) {
   const directoryNames = listPackDirectoryNames(root);
   const path = join(root, ROOT_INDEX);
-  const records = existsSync(path) ? parseRootIndexJsonl(readUtf8(path)) : directoryNames.map((name) => ({ name }));
+  const present = existsSync(path);
+  const records = present ? parseRootIndexJsonl(readUtf8(path)) : directoryNames.map((name) => ({ name }));
   assertRootMatchesDirectories(records, directoryNames);
+  if (!present) writeRootRecords(root, records);
   return records;
 }
 
@@ -65,25 +72,6 @@ function writePackRecords(packPath, records) {
   const path = join(packPath, ROOT_INDEX);
   atomicWriteText(path, serializeIndexJsonl(records));
   return parseIndexJsonl(readUtf8(path));
-}
-
-function recentFiles(root) {
-  const directory = join(root, RECENT_DIRECTORY);
-  if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".csv"))
-    .map((entry) => join(directory, entry.name))
-    .sort(compareUnicode);
-}
-
-function rewriteRecentFiles(root, transform) {
-  for (const path of recentFiles(root)) {
-    const current = parseRecentCsv(readUtf8(path));
-    const updated = transform(current);
-    const currentText = serializeRecentCsv(current);
-    const updatedText = serializeRecentCsv(updated);
-    if (updatedText !== currentText) atomicWriteText(path, updatedText);
-  }
 }
 
 function escapeProperty(value) {
@@ -139,6 +127,8 @@ function beginPackTransaction(root, operation, source, target = "") {
   if (existsSync(rootIndex)) copyFileSync(rootIndex, join(preparing, TRANSACTION_ROOT_INDEX));
   const recent = join(root, RECENT_DIRECTORY);
   if (existsSync(recent)) cpSync(recent, join(preparing, TRANSACTION_RECENT_DIRECTORY), { recursive: true });
+  const usage = join(root, USAGE_DIRECTORY);
+  if (existsSync(usage)) cpSync(usage, join(preparing, TRANSACTION_USAGE_DIRECTORY), { recursive: true });
   const values = { operation, source, rootExists: String(existsSync(rootIndex)), ...(target ? { target } : {}) };
   const manifest = `${Object.entries(values).map(([key, value]) => `${escapeProperty(key)}=${escapeProperty(value)}`).join("\n")}\n`;
   atomicWriteText(join(preparing, TRANSACTION_MANIFEST), manifest);
@@ -154,8 +144,8 @@ function completePackTransaction(root) {
   try { rmSync(completed, { recursive: true, force: true }); } catch { /* 已越过原子提交点，下次加载再清理。 */ }
 }
 
-function restoreRecentDirectory(root, transaction) {
-  const recent = join(root, RECENT_DIRECTORY);
+function restoreRecentDirectory(root, transaction, version) {
+  const recent = join(root, version === CURRENT_VERSION ? RECENT_DIRECTORY : "recent");
   const backup = join(transaction, TRANSACTION_RECENT_DIRECTORY);
   rmSync(recent, { recursive: true, force: true });
   if (existsSync(backup)) cpSync(backup, recent, { recursive: true });
@@ -163,6 +153,7 @@ function restoreRecentDirectory(root, transaction) {
 
 export function recoverPackTransaction(repositoryPath) {
   const root = resolve(repositoryPath);
+  const version = readVersion(root);
   rmSync(join(root, TRANSACTION_PREPARING_DIRECTORY), { recursive: true, force: true });
   rmSync(join(root, TRANSACTION_COMPLETED_DIRECTORY), { recursive: true, force: true });
   const transaction = join(root, TRANSACTION_DIRECTORY);
@@ -193,16 +184,18 @@ export function recoverPackTransaction(repositoryPath) {
     if (!existsSync(rootBackup)) protocolFail("pack transaction root index backup is missing");
     copyFileSync(rootBackup, rootIndex);
   } else rmSync(rootIndex, { force: true });
-  restoreRecentDirectory(root, transaction);
+  restoreRecentDirectory(root, transaction, version);
+  const usageBackup = join(transaction, TRANSACTION_USAGE_DIRECTORY);
+  if (existsSync(usageBackup)) cpSync(usageBackup, join(root, version === CURRENT_VERSION ? USAGE_DIRECTORY : "usage"), { recursive: true });
   rmSync(transaction, { recursive: true, force: true });
   return true;
 }
 
-function listPackDirectoryNames(root) {
+function listPackDirectoryNames(root, legacyUsage = false) {
   const names = [];
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    if (entry.name === ".git" || entry.name === RECENT_DIRECTORY || entry.name.startsWith(".")) continue;
+    if (isReservedPackName(entry.name) || (legacyUsage && entry.name === "usage")) continue;
     names.push(requireSafePackName(entry.name, `repository directory ${entry.name}`));
   }
   return names.sort(compareUnicode);
@@ -231,20 +224,24 @@ export function getRepositoryRevision(repositoryPath) {
   }
   if (!rootStat.isDirectory()) protocolFail(`repository path is not a directory: ${root}`);
 
-  const entries = readdirSync(root, { withFileTypes: true });
-  const packNames = entries
-    .filter((entry) => entry.isDirectory() && entry.name !== ".git" && entry.name !== RECENT_DIRECTORY && !entry.name.startsWith("."))
-    .map((entry) => entry.name)
-    .sort(compareUnicode);
-  const recentPath = join(root, RECENT_DIRECTORY);
-  const recentNames = existsSync(recentPath)
-    ? readdirSync(recentPath, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".csv"))
-      .map((entry) => entry.name)
-      .sort(compareUnicode)
-    : [];
-
+  const version = readVersion(root);
+  const rootIndex = join(root, ROOT_INDEX);
+  const legacyUsage = legacyUsageDirectory(root, version, existsSync(join(root, "usage")) && existsSync(rootIndex)
+    ? parseRootIndexJsonl(readUtf8(rootIndex)) : null);
+  const packNames = listPackDirectoryNames(root, legacyUsage);
+  const deviceRevision = (directory, extension) => [
+    statRevision(join(root, directory)),
+    ...deviceFiles(root, directory, extension).map((name) => [name, statRevision(join(root, directory, name))]),
+  ];
   return JSON.stringify({
+    version,
+    versionFile: statRevision(join(root, VERSION_FILE)),
+    legacyVersion: statRevision(join(root, "version.json")),
+    pending: statRevision(join(root, MIGRATION_FILE)),
+    usage: deviceRevision(USAGE_DIRECTORY, ".jsonl"),
+    recent: deviceRevision(RECENT_DIRECTORY, ".csv"),
+    oldUsage: legacyUsage ? deviceRevision("usage", ".jsonl") : null,
+    oldRecent: deviceRevision("recent", ".csv"),
     rootIndex: statRevision(join(root, ROOT_INDEX)),
     transactions: [
       TRANSACTION_DIRECTORY,
@@ -256,8 +253,6 @@ export function getRepositoryRevision(repositoryPath) {
       statRevision(join(root, name)),
       statRevision(join(root, name, ROOT_INDEX)),
     ]),
-    recentDirectory: statRevision(recentPath),
-    recent: recentNames.map((name) => [name, statRevision(join(recentPath, name))]),
   });
 }
 
@@ -273,11 +268,13 @@ function assertRootMatchesDirectories(rootRecords, directoryNames) {
   }
 }
 
-function loadPack(root, packRecord) {
+function loadPack(root, packRecord, migrations) {
   const directoryPath = join(root, packRecord.name);
   const indexPath = join(directoryPath, ROOT_INDEX);
   if (!existsSync(indexPath)) protocolFail(`emoticon pack has no index.jsonl: ${packRecord.name}`);
-  const records = parseIndexJsonl(readUtf8(indexPath));
+  const records = parseIndexJsonl(readUtf8(indexPath), (sorted) => {
+    migrations?.set(`${packRecord.name}/${ROOT_INDEX}`, serializeIndexJsonl(sorted));
+  });
   const missingImages = [];
   const items = [];
   for (const record of records) {
@@ -307,39 +304,14 @@ function loadPack(root, packRecord) {
   };
 }
 
-function loadRecent(root, packs) {
-  const directoryPath = join(root, RECENT_DIRECTORY);
-  if (!existsSync(directoryPath)) return { records: [], items: [], files: [] };
-  const files = readdirSync(directoryPath, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".csv"))
-    .sort((left, right) => compareUnicode(left.name, right.name));
-  const allRecords = [];
-  const fileNames = [];
-  for (const file of files) {
-    const deviceId = file.name.slice(0, -4);
-    requireSafePathSegment(deviceId, `recent device file ${file.name}`);
-    allRecords.push(...parseRecentCsv(readUtf8(join(directoryPath, file.name))));
-    fileNames.push(file.name);
-  }
-  const records = mergeRecentRecords(allRecords);
-  const itemMap = new Map();
-  for (const pack of packs) {
-    for (const item of pack.items) itemMap.set(`${pack.name}\0${item.name}`, { ...item, package: pack.name });
-  }
-  const items = records.flatMap((record) => {
-    const item = itemMap.get(`${record.package}\0${record.name}`);
-    return item ? [{ ...item, usedAt: record.time }] : [];
-  });
-  return { records, items, files: fileNames };
+export function loadRepositoryHistory(repositoryPath, snapshot, includeUsage = false) {
+  const root = resolve(repositoryPath);
+  const version = readVersion(root);
+  const legacyUsage = legacyUsageDirectory(root, version, snapshot.rootIndexPresent ? snapshot.packs : null);
+  return readHistories(root, snapshot.packs, { version, legacyUsage, includeUsage, migrate: false, indexes: new Map() });
 }
 
-export function loadRepositoryRecent(repositoryPath, snapshot) {
-  if (typeof repositoryPath !== "string" || !repositoryPath.trim()) protocolFail("repository path is not configured");
-  if (!Array.isArray(snapshot?.packs)) protocolFail("repository snapshot packs are unavailable");
-  return loadRecent(resolve(repositoryPath), snapshot.packs);
-}
-
-export function loadRepositorySnapshot(repositoryPath) {
+export function loadRepositorySnapshot(repositoryPath, { includeUsage = false, migrate = false } = {}) {
   if (typeof repositoryPath !== "string" || !repositoryPath.trim()) protocolFail("repository path is not configured");
   const root = resolve(repositoryPath);
   let rootStat;
@@ -349,24 +321,29 @@ export function loadRepositorySnapshot(repositoryPath) {
     throw new ProtocolError(`repository path is unavailable: ${root}`, { cause: error });
   }
   if (!rootStat.isDirectory()) protocolFail(`repository path is not a directory: ${root}`);
+  const version = readVersion(root);
   recoverPackTransaction(root);
-
-  const directoryNames = listPackDirectoryNames(root);
+  const indexes = new Map();
   const rootIndexPath = join(root, ROOT_INDEX);
   const rootIndexPresent = existsSync(rootIndexPath);
-  const rootRecords = rootIndexPresent
-    ? parseRootIndexJsonl(readUtf8(rootIndexPath))
-    : directoryNames.map((name) => ({ name }));
-  if (rootIndexPresent) assertRootMatchesDirectories(rootRecords, directoryNames);
+  const indexed = rootIndexPresent
+    ? parseRootIndexJsonl(readUtf8(rootIndexPath), (sorted) => indexes.set(ROOT_INDEX, serializeRootIndexJsonl(sorted)))
+    : null;
+  const legacyUsage = legacyUsageDirectory(root, version, indexed);
+  const directoryNames = listPackDirectoryNames(root, legacyUsage);
+  const rootRecords = indexed ?? directoryNames.map((name) => ({ name }));
+  if (indexed) assertRootMatchesDirectories(indexed, directoryNames);
 
   const orderedRecords = [
     ...rootRecords.filter((record) => record.collapsed !== true),
     ...rootRecords.filter((record) => record.collapsed === true),
   ];
-  const packs = orderedRecords.map((record) => loadPack(root, record));
-  const recent = loadRecent(root, packs);
+  const packs = orderedRecords.map((record) => loadPack(root, record, indexes));
+  const { recent, usage, migrated } = readHistories(root, packs, { version, legacyUsage, includeUsage, migrate, indexes });
   return {
     root,
+    migrated,
+    usage,
     rootIndexPath,
     rootIndexPresent,
     packOrder: rootRecords.map((record) => record.name),
@@ -382,19 +359,16 @@ export function loadRepositorySnapshot(repositoryPath) {
   };
 }
 
-export function recordRecentUse(repositoryPath, deviceId, maximum, packageName, name, time = Date.now()) {
+export function recordRecentUse(repositoryPath, deviceId, maximum, packageName, name, time = Date.now(), recordUsage = false) {
   const root = resolve(repositoryPath);
+  const version = readVersion(root);
   requireSafePathSegment(deviceId, "device ID");
   requireSafePackName(packageName, "recent package");
   requireSafePathSegment(name, "recent name");
   if (!Number.isSafeInteger(maximum) || maximum < 0) protocolFail("recent maximum must be a non-negative integer");
-  if (maximum === 0) return { recorded: false, records: [] };
-  const directoryPath = join(root, RECENT_DIRECTORY);
-  const path = join(directoryPath, `${deviceId}.csv`);
-  const existing = existsSync(path) ? parseRecentCsv(readUtf8(path)) : [];
-  const records = mergeRecentRecords([...existing, { package: packageName, name, time }]).slice(0, maximum);
-  atomicWriteText(path, serializeRecentCsv(records));
-  return { recorded: true, path, records };
+  if (!maximum && !recordUsage) return { recorded: false, records: [] };
+  if (version !== CURRENT_VERSION || hasLegacyPaths(root)) loadRepositorySnapshot(root, { migrate: true });
+  return recordHistory(root, deviceId, maximum, { package: packageName, name, time }, recordUsage);
 }
 
 export function getRelativeItemIdentity(snapshot, itemPath) {
@@ -409,7 +383,7 @@ export function getRelativeItemIdentity(snapshot, itemPath) {
 export function importEmoticonFile(repositoryPath, sourcePath, targetPack, time = Date.now()) {
   const root = resolve(repositoryPath);
   requireSafePackName(targetPack, "target pack");
-  const snapshot = loadRepositorySnapshot(root);
+  const snapshot = loadRepositorySnapshot(root, { migrate: true });
   const pack = snapshot.packs.find((candidate) => candidate.name === targetPack);
   if (!pack) protocolFail(`target pack is not present in root index: ${targetPack}`);
   const source = resolve(sourcePath || "");
@@ -461,9 +435,20 @@ export function importEmoticonFile(repositoryPath, sourcePath, targetPack, time 
   return { success: true, duplicate: false, package: targetPack, name, md5, ext, path: destination };
 }
 
+export function setEmoticonLabel(repositoryPath, packageName, name, value) {
+  const label = normalizeLabel(value);
+  const { pack, item } = findItem(resolve(repositoryPath), packageName, name);
+  const records = parseIndexJsonl(readUtf8(pack.indexPath));
+  const record = records.find((entry) => entry.md5 === item.md5);
+  if (label) record.label = label;
+  else delete record.label;
+  writePackRecords(pack.path, records);
+  return { success: true, package: packageName, name, label };
+}
+
 export function setPackIcon(repositoryPath, packageName, md5 = null) {
   const root = resolve(repositoryPath);
-  const snapshot = loadRepositorySnapshot(root);
+  const snapshot = loadRepositorySnapshot(root, { migrate: true });
   const pack = snapshot.packs.find((candidate) => candidate.name === requireSafePackName(packageName, "pack name"));
   if (!pack) protocolFail(`emoticon pack does not exist: ${packageName}`);
   const records = parseIndexJsonl(readUtf8(pack.indexPath));
@@ -475,7 +460,7 @@ export function setPackIcon(repositoryPath, packageName, md5 = null) {
 
 export function setPackCollapsed(repositoryPath, packageName, collapsed) {
   const root = resolve(repositoryPath);
-  loadRepositorySnapshot(root);
+  loadRepositorySnapshot(root, { migrate: true });
   const safeName = requireSafePackName(packageName, "pack name");
   const records = getRootRecords(root);
   if (!records.some((record) => record.name === safeName)) protocolFail(`emoticon pack does not exist: ${safeName}`);
@@ -488,26 +473,27 @@ export function setPackCollapsed(repositoryPath, packageName, collapsed) {
 
 export function reorderEmoticons(repositoryPath, packageName, md5Order) {
   const root = resolve(repositoryPath);
-  const snapshot = loadRepositorySnapshot(root);
+  const snapshot = loadRepositorySnapshot(root, { migrate: true });
   const safeName = requireSafePackName(packageName, "pack name");
   const pack = snapshot.packs.find((candidate) => candidate.name === safeName);
   if (!pack) protocolFail(`emoticon pack does not exist: ${safeName}`);
   const records = parseIndexJsonl(readUtf8(pack.indexPath));
   if (!Array.isArray(md5Order)) protocolFail("reorder list must be an array");
   const uniqueOrder = new Set(md5Order);
-  const currentMd5s = new Set(records.map((record) => record.md5));
-  const exactOrder = md5Order.length === records.length
-    && uniqueOrder.size === md5Order.length
-    && md5Order.every((md5) => typeof md5 === "string" && currentMd5s.has(md5));
-  if (!exactOrder) protocolFail("reorder list must contain every emoticon exactly once");
   const byMd5 = new Map(records.map((record) => [record.md5, record]));
-  writePackRecords(pack.path, md5Order.map((md5) => byMd5.get(md5)));
+  // A drag in the panel only includes visible files. Leave missing rows in their original slots.
+  const expected = md5Order.length === records.length ? records : pack.items;
+  const exactOrder = uniqueOrder.size === md5Order.length && expected.length === md5Order.length
+    && expected.every((item) => uniqueOrder.has(item.md5));
+  if (!exactOrder) protocolFail("reorder list must contain every emoticon exactly once");
+  let index = 0;
+  writePackRecords(pack.path, records.map((record) => uniqueOrder.has(record.md5) ? byMd5.get(md5Order[index++]) : record));
   return { success: true, package: pack.name, md5Order: [...md5Order] };
 }
 
 export function reorderPacks(repositoryPath, packOrder) {
   const root = resolve(repositoryPath);
-  loadRepositorySnapshot(root);
+  loadRepositorySnapshot(root, { migrate: true });
   const records = getRootRecords(root);
   if (!Array.isArray(packOrder)) protocolFail("pack reorder list must be an array");
   const safeOrder = packOrder.map((name, index) => requireSafePackName(name, `pack reorder item ${index + 1}`));
@@ -524,7 +510,7 @@ export function reorderPacks(repositoryPath, packOrder) {
 
 export function createPack(repositoryPath, packageName) {
   const root = resolve(repositoryPath);
-  loadRepositorySnapshot(root);
+  loadRepositorySnapshot(root, { migrate: true });
   const safeName = requireSafePackName(packageName, "pack name");
   const target = getPackDirectory(root, safeName);
   if (existsSync(target)) protocolFail(`emoticon pack already exists: ${safeName}`);
@@ -566,7 +552,7 @@ export function createPackAndMoveEmoticons(repositoryPath, packageName, items, d
 }
 
 function findItem(root, packageName, itemName) {
-  const snapshot = loadRepositorySnapshot(root);
+  const snapshot = loadRepositorySnapshot(root, { migrate: true });
   const safePackage = requireSafePackName(packageName, "pack name");
   const safeName = requireSafePathSegment(itemName, "emoticon name");
   const pack = snapshot.packs.find((candidate) => candidate.name === safePackage);
@@ -579,25 +565,15 @@ export function deleteEmoticon(repositoryPath, packageName, itemName, deviceId =
   const root = resolve(repositoryPath);
   const { pack, item } = findItem(root, packageName, itemName);
   const records = parseIndexJsonl(readUtf8(pack.indexPath));
+  const changes = historyChanges(root, { package: pack.name, name: item.name }, null, deviceId);
   writePackRecords(pack.path, records.filter((record) => record.name !== item.name));
   try {
-    unlinkSync(item.path);
+    applyChanges(changes, () => unlinkSync(item.path));
   } catch (error) {
     writePackRecords(pack.path, records);
     throw error;
   }
-  let recentWarning = "";
-  try {
-    if (deviceId) {
-      requireSafePathSegment(deviceId, "device ID");
-      const recentPath = join(root, RECENT_DIRECTORY, `${deviceId}.csv`);
-      if (existsSync(recentPath)) {
-        const recent = parseRecentCsv(readUtf8(recentPath));
-        atomicWriteText(recentPath, serializeRecentCsv(recent.filter((record) => record.package !== pack.name || record.name !== item.name)));
-      }
-    }
-  } catch (error) { recentWarning = error?.message || String(error); }
-  return { success: true, package: pack.name, name: item.name, md5: item.md5, ...(recentWarning ? { recentWarning } : {}) };
+  return { success: true, package: pack.name, name: item.name, md5: item.md5 };
 }
 
 export function moveEmoticon(repositoryPath, sourcePackage, itemName, targetPackage, deviceId = "") {
@@ -605,7 +581,7 @@ export function moveEmoticon(repositoryPath, sourcePackage, itemName, targetPack
   const { pack: source, item } = findItem(root, sourcePackage, itemName);
   const targetName = requireSafePackName(targetPackage, "target pack");
   if (source.name === targetName) protocolFail("source and target pack are the same");
-  const snapshot = loadRepositorySnapshot(root);
+  const snapshot = loadRepositorySnapshot(root, { migrate: true });
   const target = snapshot.packs.find((candidate) => candidate.name === targetName);
   if (!target) protocolFail(`target pack does not exist: ${targetName}`);
   const sourceRecords = parseIndexJsonl(readUtf8(source.indexPath));
@@ -617,47 +593,28 @@ export function moveEmoticon(repositoryPath, sourcePackage, itemName, targetPack
     const targetMd5 = createHash("md5").update(readFileSync(targetPath)).digest("hex");
     if (sourceMd5 !== targetMd5) protocolFail("target image path contains different bytes");
   }
+  const targetRecord = existing || Object.fromEntries(Object.entries(item).filter(([key]) => !["path", "icon"].includes(key)));
+  const from = { package: source.name, name: item.name };
+  const to = { package: target.name, name: targetRecord.name };
+  const changes = historyChanges(root, from, to, deviceId);
   const createdTarget = !existsSync(targetPath);
   if (createdTarget) copyFileSync(item.path, targetPath);
-  const targetRecord = existing || Object.fromEntries(Object.entries(item).filter(([key]) => !["path", "icon"].includes(key)));
   try {
     if (!existing) writePackRecords(target.path, [targetRecord, ...targetRecords]);
     writePackRecords(source.path, sourceRecords.filter((record) => record.name !== item.name));
-    unlinkSync(item.path);
+    applyChanges(changes, () => unlinkSync(item.path));
   } catch (error) {
     writePackRecords(source.path, sourceRecords);
     writePackRecords(target.path, targetRecords);
     if (createdTarget && existsSync(targetPath)) unlinkSync(targetPath);
     throw error;
   }
-  let recentWarning = "";
-  try {
-    if (deviceId) {
-      requireSafePathSegment(deviceId, "device ID");
-      const recentPath = join(root, RECENT_DIRECTORY, `${deviceId}.csv`);
-      if (existsSync(recentPath)) {
-        const current = parseRecentCsv(readUtf8(recentPath));
-        const sourceRecent = current.find((record) => record.package === source.name && record.name === item.name);
-        if (sourceRecent) {
-          const updated = current.filter((record) => record !== sourceRecent);
-          updated.push({ ...sourceRecent, package: target.name, name: targetRecord.name });
-          atomicWriteText(recentPath, serializeRecentCsv(updated));
-        }
-      }
-    }
-  } catch (error) { recentWarning = error?.message || String(error); }
-  return {
-    success: true,
-    from: { package: source.name, name: item.name },
-    to: { package: target.name, name: targetRecord.name },
-    deduplicated: Boolean(existing),
-    ...(recentWarning ? { recentWarning } : {}),
-  };
+  return { success: true, from, to, deduplicated: Boolean(existing) };
 }
 
-export function renamePack(repositoryPath, oldName, newName) {
+export function renamePack(repositoryPath, oldName, newName, deviceId = "") {
   const root = resolve(repositoryPath);
-  loadRepositorySnapshot(root);
+  loadRepositorySnapshot(root, { migrate: true });
   const sourceName = requireSafePackName(oldName, "source pack name");
   const targetName = requireSafePackName(newName, "target pack name");
   if (sourceName === targetName) return { success: true, oldName: sourceName, newName: targetName, unchanged: true };
@@ -670,7 +627,7 @@ export function renamePack(repositoryPath, oldName, newName) {
   try {
     renameSync(source, target);
     writeRootRecords(root, records.map((record) => record.name === sourceName ? { ...record, name: targetName } : record));
-    rewriteRecentFiles(root, (items) => items.map((item) => item.package === sourceName ? { ...item, package: targetName } : item));
+    applyChanges(historyChanges(root, { package: sourceName }, { package: targetName }, deviceId));
     completePackTransaction(root);
     return { success: true, oldName: sourceName, newName: targetName };
   } catch (error) {
@@ -679,9 +636,9 @@ export function renamePack(repositoryPath, oldName, newName) {
   }
 }
 
-export function deletePack(repositoryPath, packageName) {
+export function deletePack(repositoryPath, packageName, deviceId = "") {
   const root = resolve(repositoryPath);
-  loadRepositorySnapshot(root);
+  loadRepositorySnapshot(root, { migrate: true });
   const safeName = requireSafePackName(packageName, "pack name");
   const source = getPackDirectory(root, safeName);
   if (!existsSync(source)) protocolFail(`emoticon pack does not exist: ${safeName}`);
@@ -691,7 +648,7 @@ export function deletePack(repositoryPath, packageName) {
   try {
     renameSync(source, join(transaction, TRANSACTION_PACK_DIRECTORY));
     writeRootRecords(root, records.filter((record) => record.name !== safeName));
-    rewriteRecentFiles(root, (items) => items.filter((item) => item.package !== safeName));
+    applyChanges(historyChanges(root, { package: safeName }, null, deviceId));
     completePackTransaction(root);
     return { success: true, package: safeName, deletedItems: pack.items.length };
   } catch (error) {

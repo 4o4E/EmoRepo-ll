@@ -2,7 +2,7 @@
 
 const { BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const { randomBytes } = require("node:crypto");
-const { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const { performance } = require("node:perf_hooks");
 const { copyFileToClipboard } = require("./clipboard.cjs");
@@ -17,7 +17,10 @@ const defaultConfig = Object.freeze({
   repositoryPath: "",
   deviceId: "",
   recentLimit: 30,
+  recordUsage: true,
+  sortByUsage: true,
   columns: 4,
+  panelHeight: 0,
   gitSyncEnabled: false,
   gitSyncIntervalMinutes: 30,
   recentSyncDelayMinutes: 30,
@@ -29,6 +32,7 @@ let lastSnapshot = null;
 let lastSnapshotRevision = "";
 let lastSnapshotRoot = "";
 let periodicGitTimer = null;
+let activeSync = null;
 let recentGitTimer = null;
 let repositoryGitTimer = null;
 let gitSyncState = {
@@ -44,7 +48,14 @@ const coreReady = Promise.all([
   import("./core/path-segment.mjs"),
   import("./core/repository.mjs"),
   import("./core/git-sync.mjs"),
-]).then(([pathSegment, repository, gitSync]) => ({ pathSegment, repository, gitSync }));
+  import("./core/history.mjs"),
+]).then(([pathSegment, repository, gitSync, history]) => ({ pathSegment, repository, gitSync, history }));
+
+// Keep repository writes and transaction recovery outside a Git checkout/rebase.
+async function repositoryReady() {
+  if (activeSync) await activeSync;
+  return coreReady;
+}
 
 function ensureDataPath() {
   if (!existsSync(dataPath)) mkdirSync(dataPath, { recursive: true });
@@ -54,14 +65,24 @@ function atomicWriteJson(path, value) {
   ensureDataPath();
   const temporaryPath = `${path}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  if (existsSync(path)) unlinkSync(path);
   renameSync(temporaryPath, path);
+}
+
+function validPanelHeight(height) {
+  return height === 0 || (Number.isSafeInteger(height) && height >= 160);
+}
+
+function sortByUsageEnabled() {
+  return config.recordUsage && config.sortByUsage;
 }
 
 function normalizeConfig(value) {
   return {
     repositoryPath: typeof value?.repositoryPath === "string" ? value.repositoryPath.trim() : "",
     deviceId: typeof value?.deviceId === "string" ? value.deviceId.trim() : "",
+    panelHeight: validPanelHeight(value?.panelHeight) ? value.panelHeight : defaultConfig.panelHeight,
+    recordUsage: typeof value?.recordUsage === "boolean" ? value.recordUsage : defaultConfig.recordUsage,
+    sortByUsage: typeof value?.sortByUsage === "boolean" ? value.sortByUsage : defaultConfig.sortByUsage,
     recentLimit: Number.isSafeInteger(value?.recentLimit) && value.recentLimit >= 0 && value.recentLimit <= 1000
       ? value.recentLimit
       : defaultConfig.recentLimit,
@@ -95,13 +116,24 @@ function loadConfig() {
 
 function getOrCreateDeviceId() {
   if (config.deviceId) return config.deviceId;
-  config.deviceId = `desktop-${randomBytes(4).toString("hex")}`;
+  config.deviceId = `android-${randomBytes(4).toString("hex")}`;
   atomicWriteJson(configPath, config);
   return config.deviceId;
 }
 
 async function validateAndSaveConfig(nextValue) {
-  const { pathSegment } = await coreReady;
+  if (Object.hasOwn(nextValue || {}, "panelHeight")) {
+    if (!validPanelHeight(nextValue.panelHeight)) throw new Error("面板高度应为 0 或至少 160 的整数");
+    // 拖动只保存窗口偏好，不重置仓库快照、Git 定时器或待同步的使用记录。
+    if (Object.keys(nextValue).length === 1) {
+      const next = { ...config, panelHeight: nextValue.panelHeight };
+      atomicWriteJson(configPath, next);
+      config = next;
+      broadcast(`${CHANNEL}.configChanged`, config);
+      return config;
+    }
+  }
+  const { pathSegment, history, repository } = await repositoryReady();
   if (Object.hasOwn(nextValue || {}, "recentLimit") && (!Number.isSafeInteger(nextValue.recentLimit) || nextValue.recentLimit < 0 || nextValue.recentLimit > 1000)) {
     throw new Error("recentLimit must be an integer between 0 and 1000");
   }
@@ -124,10 +156,21 @@ async function validateAndSaveConfig(nextValue) {
     throw new Error("commitMessage must not be empty");
   }
   const next = normalizeConfig({ ...config, ...nextValue });
-  if (next.deviceId) pathSegment.requireSafePathSegment(next.deviceId, "device ID");
+  pathSegment.requireSafePathSegment(next.deviceId, "设备 ID");
+  const save = () => atomicWriteJson(configPath, next);
+  const renamed = config.deviceId && next.deviceId !== config.deviceId && next.repositoryPath && next.repositoryPath === config.repositoryPath;
+  let historyChanged = false;
+  if (renamed) {
+    const current = repository.loadRepositorySnapshot(next.repositoryPath, { migrate: true });
+    historyChanged = history.renameDevice(next.repositoryPath, config.deviceId, next.deviceId, next.recentLimit, save) || current.migrated;
+  } else save();
+  if (config.repositoryPath !== next.repositoryPath || !next.gitSyncEnabled) {
+    clearTimeout(recentGitTimer);
+    clearTimeout(repositoryGitTimer);
+    recentGitTimer = repositoryGitTimer = null;
+  }
   config = next;
-  getOrCreateDeviceId();
-  atomicWriteJson(configPath, config);
+  if (historyChanged) scheduleRepositoryGitSync();
   invalidateSnapshotCache();
   setupGitTimers();
   broadcast(`${CHANNEL}.configChanged`, toTransport(config));
@@ -152,7 +195,7 @@ function broadcast(channel, payload) {
 }
 
 async function loadSnapshot() {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   const startedAt = performance.now();
   let revision = repository.getRepositoryRevision(config.repositoryPath);
   const revisionFinishedAt = performance.now();
@@ -168,7 +211,8 @@ async function loadSnapshot() {
     });
     return { ...toTransport(lastSnapshot), repositoryRevision: lastSnapshotRevision };
   }
-  lastSnapshot = repository.loadRepositorySnapshot(config.repositoryPath);
+  lastSnapshot = repository.loadRepositorySnapshot(config.repositoryPath, { includeUsage: sortByUsageEnabled() });
+  if (lastSnapshot.migrated) scheduleRepositoryGitSync();
   revision = repository.getRepositoryRevision(config.repositoryPath);
   lastSnapshotRoot = config.repositoryPath;
   lastSnapshotRevision = revision;
@@ -201,11 +245,16 @@ async function refreshGitStatus() {
   }
 }
 
-async function runGitSync(reason, { force = false } = {}) {
+function runGitSync(reason, options) {
+  if (activeSync) return activeSync;
+  activeSync = performGitSync(reason, options).finally(() => { activeSync = null; });
+  return activeSync;
+}
+
+async function performGitSync(reason, { force = false } = {}) {
   if ((!config.gitSyncEnabled && !force) || !config.repositoryPath) {
     return getGitSyncState({ skipped: true, reason: "disabled-or-unconfigured" });
   }
-  if (gitSyncState.running) return getGitSyncState({ skipped: true, reason: "already-running" });
   gitSyncState = {
     ...gitSyncState,
     running: true,
@@ -216,7 +265,10 @@ async function runGitSync(reason, { force = false } = {}) {
   broadcast(`${CHANNEL}.gitStatus`, getGitSyncState());
   try {
     const { gitSync, repository } = await coreReady;
-    const result = await gitSync.syncGitRepository(config.repositoryPath, { commitMessage: config.commitMessage });
+    const result = await gitSync.syncGitRepository(config.repositoryPath, {
+      commitMessage: config.commitMessage,
+      deferUsage: reason === "periodic" && Boolean(recentGitTimer),
+    });
     gitSyncState = {
       ...gitSyncState,
       running: false,
@@ -224,7 +276,7 @@ async function runGitSync(reason, { force = false } = {}) {
       lastError: "",
       lastResult: result,
     };
-    if (recentGitTimer) {
+    if (recentGitTimer && !result.deferred) {
       clearTimeout(recentGitTimer);
       recentGitTimer = null;
     }
@@ -271,7 +323,8 @@ function scheduleRecentGitSync() {
   if (!config.gitSyncEnabled || !config.repositoryPath || recentGitTimer) return;
   recentGitTimer = setTimeout(() => {
     recentGitTimer = null;
-    runGitSync("recent-use");
+    if (activeSync) activeSync.then(() => runGitSync("recent-use"));
+    else runGitSync("recent-use");
   }, config.recentSyncDelayMinutes * 60 * 1000);
   recentGitTimer.unref?.();
 }
@@ -315,7 +368,7 @@ ipcMain.handle(`${CHANNEL}.selectRepository`, async (event) => {
 ipcMain.handle(`${CHANNEL}.loadRepository`, async () => loadSnapshot());
 
 ipcMain.handle(`${CHANNEL}.getRepositoryRevision`, async () => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   return repository.getRepositoryRevision(config.repositoryPath);
 });
 
@@ -324,7 +377,7 @@ ipcMain.handle(`${CHANNEL}.getGitStatus`, async () => refreshGitStatus());
 ipcMain.handle(`${CHANNEL}.syncGit`, async () => runGitSync("manual", { force: true }));
 
 ipcMain.handle(`${CHANNEL}.importFile`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   const result = repository.importEmoticonFile(
     config.repositoryPath,
@@ -346,7 +399,7 @@ ipcMain.handle(`${CHANNEL}.probeImportSource`, (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.copyImage`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   const current = repository.loadRepositorySnapshot(config.repositoryPath);
   const pack = current.packs.find((candidate) => candidate.name === request?.package);
@@ -357,7 +410,7 @@ ipcMain.handle(`${CHANNEL}.copyImage`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.openPath`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   const current = repository.loadRepositorySnapshot(config.repositoryPath);
   const pack = current.packs.find((candidate) => candidate.name === request?.package);
@@ -372,8 +425,15 @@ ipcMain.handle(`${CHANNEL}.openPath`, async (_event, request) => {
   return { success: true };
 });
 
+ipcMain.handle(`${CHANNEL}.setEmoticonLabel`, async (_event, request) => {
+  const { repository } = await repositoryReady();
+  if (!config.repositoryPath) throw new Error("repository path is not configured");
+  return repositoryMutationCompleted("edit-label",
+    repository.setEmoticonLabel(config.repositoryPath, request?.package, request?.name, request?.label));
+});
+
 ipcMain.handle(`${CHANNEL}.setPackIcon`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   return repositoryMutationCompleted(
     "set-pack-icon",
@@ -382,7 +442,7 @@ ipcMain.handle(`${CHANNEL}.setPackIcon`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.setPackCollapsed`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   return repositoryMutationCompleted(
     "set-pack-collapsed",
@@ -391,7 +451,7 @@ ipcMain.handle(`${CHANNEL}.setPackCollapsed`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.createPackAndMove`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   repository.createPack(config.repositoryPath, request?.targetPackage);
   let result;
@@ -413,7 +473,7 @@ ipcMain.handle(`${CHANNEL}.createPackAndMove`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.deleteEmoticon`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   return repositoryMutationCompleted(
     "delete-emoticon",
@@ -422,7 +482,7 @@ ipcMain.handle(`${CHANNEL}.deleteEmoticon`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.moveEmoticon`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   return repositoryMutationCompleted(
     "move-emoticon",
@@ -437,7 +497,7 @@ ipcMain.handle(`${CHANNEL}.moveEmoticon`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.reorderEmoticons`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   return repositoryMutationCompleted(
     "reorder-emoticons",
@@ -446,7 +506,7 @@ ipcMain.handle(`${CHANNEL}.reorderEmoticons`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.reorderPacks`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   return repositoryMutationCompleted(
     "reorder-packs",
@@ -468,7 +528,7 @@ function normalizeBatchItems(items) {
 }
 
 ipcMain.handle(`${CHANNEL}.createPackAndMoveBatch`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   const items = normalizeBatchItems(request?.items);
   const result = repository.createPackAndMoveEmoticons(
@@ -479,7 +539,7 @@ ipcMain.handle(`${CHANNEL}.createPackAndMoveBatch`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.deleteEmoticonsBatch`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   const items = normalizeBatchItems(request?.items);
   const deviceId = getOrCreateDeviceId();
@@ -504,7 +564,7 @@ ipcMain.handle(`${CHANNEL}.deleteEmoticonsBatch`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.moveEmoticonsBatch`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   const items = normalizeBatchItems(request?.items);
   const targetPackage = request?.targetPackage;
@@ -535,56 +595,44 @@ ipcMain.handle(`${CHANNEL}.moveEmoticonsBatch`, async (_event, request) => {
 });
 
 ipcMain.handle(`${CHANNEL}.renamePack`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
   return repositoryMutationCompleted(
     "rename-pack",
-    repository.renamePack(config.repositoryPath, request?.oldName, request?.newName),
+    repository.renamePack(config.repositoryPath, request?.oldName, request?.newName, getOrCreateDeviceId()),
   );
 });
 
 ipcMain.handle(`${CHANNEL}.deletePack`, async (_event, request) => {
-  const { repository } = await coreReady;
+  const { repository } = await repositoryReady();
   if (!config.repositoryPath) throw new Error("repository path is not configured");
-  return repositoryMutationCompleted("delete-pack", repository.deletePack(config.repositoryPath, request?.package));
+  return repositoryMutationCompleted("delete-pack", repository.deletePack(config.repositoryPath, request?.package, getOrCreateDeviceId()));
 });
 
 ipcMain.handle(`${CHANNEL}.recordUse`, async (_event, identity) => {
-  const { repository } = await coreReady;
-  if (!config.repositoryPath) throw new Error("repository path is not configured");
   const usedAt = Date.now();
-  const result = repository.recordRecentUse(
-    config.repositoryPath,
-    getOrCreateDeviceId(),
-    config.recentLimit,
-    identity?.package,
-    identity?.name,
-    usedAt,
-  );
-  let recent = null;
-  if (lastSnapshot && lastSnapshotRoot === config.repositoryPath) {
-    try {
-      recent = repository.loadRepositoryRecent(config.repositoryPath, lastSnapshot);
-      lastSnapshot.recent = recent;
-      lastSnapshot.counts.recentFiles = recent.files.length;
-      lastSnapshot.counts.recentRecords = recent.records.length;
-      lastSnapshotRevision = repository.getRepositoryRevision(config.repositoryPath);
-    } catch (error) {
-      console.error("[EmoRepo-ll] failed to refresh cached recent snapshot", error);
-      recent = null;
-      invalidateSnapshotCache();
-    }
-  } else invalidateSnapshotCache();
+  const { repository } = await repositoryReady();
+  if (!config.repositoryPath) throw new Error("repository path is not configured");
+  const root = config.repositoryPath;
+  const cached = lastSnapshot && lastSnapshotRoot === root && repository.getRepositoryRevision(root) === lastSnapshotRevision;
+  const result = repository.recordRecentUse(root, getOrCreateDeviceId(), config.recentLimit,
+    identity?.package, identity?.name, usedAt, config.recordUsage);
+  if (!result.recorded) return toTransport(result);
   scheduleRecentGitSync();
-  if (result.recorded) {
-    broadcast(`${CHANNEL}.repositoryChanged`, {
-      reason: "recent-use",
-      identity: toTransport(identity),
-      usedAt,
-      recent: recent ? toTransport(recent) : null,
-      repositoryRevision: recent ? lastSnapshotRevision : "",
-    });
-  }
+  if (cached) {
+    const history = repository.loadRepositoryHistory(root, lastSnapshot, sortByUsageEnabled());
+    lastSnapshot.recent = history.recent;
+    lastSnapshot.usage = history.usage;
+    lastSnapshot.counts.recentFiles = lastSnapshot.recent.files.length;
+    lastSnapshot.counts.recentRecords = lastSnapshot.recent.records.length;
+    lastSnapshotRevision = repository.getRepositoryRevision(root);
+  } else invalidateSnapshotCache();
+  broadcast(`${CHANNEL}.repositoryChanged`, {
+    reason: "recent-use",
+    recent: lastSnapshot ? toTransport(lastSnapshot.recent) : null,
+    usage: sortByUsageEnabled() ? lastSnapshot?.usage : undefined,
+    repositoryRevision: lastSnapshotRevision,
+  });
   return toTransport(result);
 });
 

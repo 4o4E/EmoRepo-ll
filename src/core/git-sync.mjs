@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { CURRENT_VERSION, hasLegacyPaths, MIGRATION_FILE, parseVersion, readVersion, RECENT_DIRECTORY, USAGE_DIRECTORY, VERSION_FILE } from "./version.mjs";
+import { loadRepositorySnapshot } from "./repository.mjs";
 
 export class GitSyncError extends Error {
   constructor(message, details = {}) {
@@ -89,25 +91,40 @@ export async function getGitRepositoryStatus(repositoryPath) {
   return { available: true, root, dirty: entries.length > 0, entries, incoming, outgoing, upstream };
 }
 
+async function commitChanges(root, message) {
+  await runGit(root, ["add", "-A"]);
+  const staged = await runGit(root, ["diff", "--cached", "--quiet"], { allowedExitCodes: [0, 1] });
+  if (staged.exitCode === 0) return false;
+  await runGit(root, ["commit", "-m", message]);
+  return true;
+}
+
 export async function syncGitRepository(repositoryPath, options = {}) {
   const root = resolve(repositoryPath || ".");
   const commitMessage = String(options.commitMessage || "Update local emoticons").trim();
   if (!commitMessage) throw new GitSyncError("git commit message must not be empty");
   if (!existsSync(join(root, ".git"))) throw new GitSyncError("EmoRepo path is not a Git working tree", { root });
 
-  await runGit(root, ["rev-parse", "--is-inside-work-tree"]);
-  await runGit(root, ["add", "-A"]);
-  const staged = await runGit(root, ["diff", "--cached", "--quiet"], { allowedExitCodes: [0, 1] });
-  let committed = false;
-  if (staged.exitCode === 1) {
-    await runGit(root, ["commit", "-m", commitMessage]);
-    committed = true;
-  }
-
+  readVersion(root);
   const upstream = (await runGit(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])).stdout.trim();
   if (!upstream) throw new GitSyncError("Git upstream is not configured", { root });
   await runGit(root, ["fetch", "--prune"]);
   const incomingBeforeRebase = await countCommits(root, `HEAD..${upstream}`);
+  if (incomingBeforeRebase && (await runGit(root, ["ls-tree", "--name-only", upstream, "--", VERSION_FILE])).stdout) {
+    parseVersion((await runGit(root, ["show", `${upstream}:${VERSION_FILE}`])).stdout);
+  }
+  const version = readVersion(root);
+  if (options.deferUsage && version === CURRENT_VERSION && !hasLegacyPaths(root)) {
+    const changes = parseStatusPaths((await runGit(root, ["status", "--porcelain", "-z", "-uall"])).stdout);
+    if (changes.length && changes.every(({ path }) => path.startsWith(`${RECENT_DIRECTORY}/`) || path.startsWith(`${USAGE_DIRECTORY}/`))) {
+      return { success: true, deferred: true, incomingBeforeRebase, status: await getGitRepositoryStatus(root) };
+    }
+  }
+  // Never stage a journal from an interrupted conversion. Otherwise migrate after the remote is applied.
+  if (existsSync(join(root, MIGRATION_FILE)) || (!incomingBeforeRebase && (version < CURRENT_VERSION || hasLegacyPaths(root)))) {
+    loadRepositorySnapshot(root, { migrate: true });
+  }
+  let committed = await commitChanges(root, commitMessage);
   let rebased = false;
   if (incomingBeforeRebase > 0) {
     try {
@@ -124,6 +141,10 @@ export async function syncGitRepository(repositoryPath, options = {}) {
         rebaseAborted: true,
       });
     }
+  }
+  readVersion(root);
+  if (rebased && loadRepositorySnapshot(root, { migrate: true }).migrated) {
+    committed = await commitChanges(root, commitMessage) || committed;
   }
   await runGit(root, ["push"]);
   const status = await getGitRepositoryStatus(root);

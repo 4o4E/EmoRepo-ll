@@ -10,7 +10,7 @@ import {
   deletePack,
   importEmoticonFile,
   getRepositoryRevision,
-  loadRepositoryRecent,
+  loadRepositoryHistory,
   loadRepositorySnapshot,
   moveEmoticon,
   recordRecentUse,
@@ -21,6 +21,12 @@ import {
   setPackIcon,
 } from "../src/core/repository.mjs";
 
+function createRepository() {
+  const root = mkdtempSync(join(tmpdir(), "emorepo-v3-"));
+  writeFileSync(join(root, "__emorepo_version.json"), '{"version":3}\n');
+  return root;
+}
+
 function createPack(root, name, records, existingFiles = []) {
   const path = join(root, name);
   mkdirSync(path, { recursive: true });
@@ -29,7 +35,7 @@ function createPack(root, name, records, existingFiles = []) {
 }
 
 test("repository revision stays stable and changes for index, image and recent updates", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"pack"}\n', "utf8");
     createPack(root, "pack", "", []);
@@ -44,8 +50,8 @@ test("repository revision stays stable and changes for index, image and recent u
     const afterImage = getRepositoryRevision(root);
     assert.notEqual(afterImage, afterIndex);
 
-    mkdirSync(join(root, "recent"));
-    writeFileSync(join(root, "recent", "desktop.csv"), "package,name,time\npack,a.png,2\n", "utf8");
+    mkdirSync(join(root, "__emorepo_recent"));
+    writeFileSync(join(root, "__emorepo_recent", "desktop.csv"), "package,name,time\npack,a.png,2\n", "utf8");
     const afterRecent = getRepositoryRevision(root);
     assert.notEqual(afterRecent, afterImage);
 
@@ -57,7 +63,7 @@ test("repository revision stays stable and changes for index, image and recent u
 });
 
 test("reloads only recent data against an existing repository snapshot", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"pack"}\n', "utf8");
     createPack(root, "pack", '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":1}\n', ["a.png"]);
@@ -65,7 +71,7 @@ test("reloads only recent data against an existing repository snapshot", () => {
     assert.deepEqual(snapshot.recent.items, []);
 
     recordRecentUse(root, "desktop", 30, "pack", "a.png", 2);
-    const recent = loadRepositoryRecent(root, snapshot);
+    const { recent } = loadRepositoryHistory(root, snapshot);
     assert.deepEqual(recent.items.map((item) => [item.package, item.name, item.usedAt]), [["pack", "a.png", 2]]);
     assert.deepEqual(snapshot.recent.items, []);
   } finally {
@@ -74,7 +80,7 @@ test("reloads only recent data against an existing repository snapshot", () => {
 });
 
 test("loads root order, collapsed group, missing images and merged recent files", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"normal"}\n{"name":"low","collapsed":true}\n', "utf8");
     createPack(
@@ -90,9 +96,9 @@ test("loads root order, collapsed group, missing images and merged recent files"
       '{"name":"b.gif","md5":"cccccccccccccccccccccccccccccccc","ext":"gif","time":8}\n',
       ["b.gif"],
     );
-    mkdirSync(join(root, "recent"));
-    writeFileSync(join(root, "recent", "desktop-a.csv"), "package,name,time\nnormal,a.png,20\n", "utf8");
-    writeFileSync(join(root, "recent", "android-b.csv"), "package,name,time\nnormal,a.png,30\nlow,b.gif,25\n", "utf8");
+    mkdirSync(join(root, "__emorepo_recent"));
+    writeFileSync(join(root, "__emorepo_recent", "desktop-a.csv"), "package,name,time\nnormal,a.png,20\n", "utf8");
+    writeFileSync(join(root, "__emorepo_recent", "android-b.csv"), "package,name,time\nnormal,a.png,30\nlow,b.gif,25\n", "utf8");
 
     const snapshot = loadRepositorySnapshot(root);
     assert.deepEqual(snapshot.packs.map((pack) => [pack.name, pack.collapsed]), [
@@ -111,7 +117,7 @@ test("loads root order, collapsed group, missing images and merged recent files"
 });
 
 test("missing root index uses deterministic temporary order without writing", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     createPack(root, "b", "", []);
     createPack(root, "a", "", []);
@@ -125,7 +131,7 @@ test("missing root index uses deterministic temporary order without writing", ()
 });
 
 test("existing root index must match actual directories", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"missing"}\n', "utf8");
     assert.throws(() => loadRepositorySnapshot(root), /does not match pack directories/);
@@ -135,13 +141,13 @@ test("existing root index must match actual directories", () => {
 });
 
 test("records use only in the selected device file and enforces the limit", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     recordRecentUse(root, "desktop-main", 2, "pack", "a.png", 10);
     recordRecentUse(root, "desktop-main", 2, "pack", "b.png", 20);
     recordRecentUse(root, "desktop-main", 2, "pack", "c.png", 30);
     assert.equal(
-      readFileSync(join(root, "recent", "desktop-main.csv"), "utf8"),
+      readFileSync(join(root, "__emorepo_recent", "desktop-main.csv"), "utf8"),
       "package,name,time\npack,c.png,30\npack,b.png,20\n",
     );
   } finally {
@@ -150,7 +156,7 @@ test("records use only in the selected device file and enforces the limit", () =
 });
 
 test("imports an image at the first index line and reports repeated content as duplicate", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"pack"}\n', "utf8");
     createPack(root, "pack", "", []);
@@ -169,14 +175,14 @@ test("imports an image at the first index line and reports repeated content as d
 });
 
 test("manages emoticons while preserving index and current-device recent semantics", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"source"}\n{"name":"target"}\n', "utf8");
     createPack(root, "source", '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":10}\n', ["a.png"]);
     createPack(root, "target", "", []);
-    mkdirSync(join(root, "recent"));
-    writeFileSync(join(root, "recent", "desktop.csv"), "package,name,time\nsource,a.png,20\n", "utf8");
-    writeFileSync(join(root, "recent", "android.csv"), "package,name,time\nsource,a.png,30\n", "utf8");
+    mkdirSync(join(root, "__emorepo_recent"));
+    writeFileSync(join(root, "__emorepo_recent", "desktop.csv"), "package,name,time\nsource,a.png,20\n", "utf8");
+    writeFileSync(join(root, "__emorepo_recent", "android.csv"), "package,name,time\nsource,a.png,30\n", "utf8");
 
     createRepositoryPack(root, "new pack");
     assert.equal(readFileSync(join(root, "new pack", "index.jsonl"), "utf8"), "");
@@ -187,19 +193,19 @@ test("manages emoticons while preserving index and current-device recent semanti
     assert.equal(moved.to.package, "target");
     assert.equal(existsSync(join(root, "source", "a.png")), false);
     assert.equal(existsSync(join(root, "target", "a.png")), true);
-    assert.match(readFileSync(join(root, "recent", "desktop.csv"), "utf8"), /target,a\.png,20/u);
-    assert.match(readFileSync(join(root, "recent", "android.csv"), "utf8"), /source,a\.png,30/u);
+    assert.match(readFileSync(join(root, "__emorepo_recent", "desktop.csv"), "utf8"), /target,a\.png,20/u);
+    assert.match(readFileSync(join(root, "__emorepo_recent", "android.csv"), "utf8"), /source,a\.png,30/u);
 
     deleteEmoticon(root, "target", "a.png", "desktop");
     assert.equal(existsSync(join(root, "target", "a.png")), false);
-    assert.equal(readFileSync(join(root, "recent", "desktop.csv"), "utf8"), "package,name,time\n");
+    assert.equal(readFileSync(join(root, "__emorepo_recent", "desktop.csv"), "utf8"), "package,name,time\n");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("creates a pack for selected emoticons and keeps only successful partial moves", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"one"}\n{"name":"two"}\n', "utf8");
     createPack(root, "one", '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":1}\n', ["a.png"]);
@@ -232,7 +238,7 @@ test("creates a pack for selected emoticons and keeps only successful partial mo
 });
 
 test("reorders complete JSONL records by md5 without changing record fields", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"pack"}\n', "utf8");
     const first = '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":9223372036854775807,"icon":true}';
@@ -281,7 +287,7 @@ test("reorders complete JSONL records by md5 without changing record fields", ()
 });
 
 test("reorders complete pack records and preserves collapsed fields", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-pack-order-"));
+  const root = createRepository();
   try {
     createPack(root, "one", "");
     createPack(root, "two", "");
@@ -309,28 +315,28 @@ test("reorders complete pack records and preserves collapsed fields", () => {
 });
 
 test("renames, collapses and deletes packs with cross-device recent maintenance", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     writeFileSync(join(root, "index.jsonl"), '{"name":"one"}\n{"name":"two"}\n', "utf8");
     createPack(root, "one", '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":10}\n', ["a.png"]);
     createPack(root, "two", "", []);
-    mkdirSync(join(root, "recent"));
-    writeFileSync(join(root, "recent", "desktop.csv"), "package,name,time\none,a.png,20\n", "utf8");
-    writeFileSync(join(root, "recent", "android.csv"), "package,name,time\none,a.png,30\n", "utf8");
+    mkdirSync(join(root, "__emorepo_recent"));
+    writeFileSync(join(root, "__emorepo_recent", "desktop.csv"), "package,name,time\none,a.png,20\n", "utf8");
+    writeFileSync(join(root, "__emorepo_recent", "android.csv"), "package,name,time\none,a.png,30\n", "utf8");
 
     renamePack(root, "one", "renamed pack");
     assert.equal(existsSync(join(root, "one")), false);
     assert.equal(existsSync(join(root, "renamed pack")), true);
-    assert.match(readFileSync(join(root, "recent", "desktop.csv"), "utf8"), /renamed pack,a\.png,20/u);
-    assert.match(readFileSync(join(root, "recent", "android.csv"), "utf8"), /renamed pack,a\.png,30/u);
+    assert.match(readFileSync(join(root, "__emorepo_recent", "desktop.csv"), "utf8"), /renamed pack,a\.png,20/u);
+    assert.match(readFileSync(join(root, "__emorepo_recent", "android.csv"), "utf8"), /renamed pack,a\.png,30/u);
     setPackCollapsed(root, "renamed pack", true);
     assert.equal(readFileSync(join(root, "index.jsonl"), "utf8"), '{"name":"renamed pack","collapsed":true}\n{"name":"two"}\n');
 
     const deleted = deletePack(root, "renamed pack");
     assert.equal(deleted.deletedItems, 1);
     assert.equal(existsSync(join(root, "renamed pack")), false);
-    assert.equal(readFileSync(join(root, "recent", "desktop.csv"), "utf8"), "package,name,time\n");
-    assert.equal(readFileSync(join(root, "recent", "android.csv"), "utf8"), "package,name,time\n");
+    assert.equal(readFileSync(join(root, "__emorepo_recent", "desktop.csv"), "utf8"), "package,name,time\n");
+    assert.equal(readFileSync(join(root, "__emorepo_recent", "android.csv"), "utf8"), "package,name,time\n");
     assert.equal(existsSync(join(root, ".emorepo-pack-transaction")), false);
     assert.deepEqual(loadRepositorySnapshot(root).packs.map((pack) => pack.name), ["two"]);
   } finally {
@@ -339,14 +345,14 @@ test("renames, collapses and deletes packs with cross-device recent maintenance"
 });
 
 test("recovers an Android-compatible interrupted pack transaction before loading", () => {
-  const root = mkdtempSync(join(tmpdir(), "emorepo-ll-"));
+  const root = createRepository();
   try {
     const originalRoot = '{"name":"表情"}\n';
     const originalRecent = "package,name,time\n表情,a.png,20\n";
     writeFileSync(join(root, "index.jsonl"), originalRoot, "utf8");
     createPack(root, "表情", '{"name":"a.png","md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ext":"png","time":10}\n', ["a.png"]);
-    mkdirSync(join(root, "recent"));
-    writeFileSync(join(root, "recent", "desktop.csv"), originalRecent, "utf8");
+    mkdirSync(join(root, "__emorepo_recent"));
+    writeFileSync(join(root, "__emorepo_recent", "desktop.csv"), originalRecent, "utf8");
     const transaction = join(root, ".emorepo-pack-transaction");
     mkdirSync(transaction);
     writeFileSync(
@@ -359,13 +365,13 @@ test("recovers an Android-compatible interrupted pack transaction before loading
     writeFileSync(join(transaction, "recent-backup", "desktop.csv"), originalRecent, "utf8");
     renameSync(join(root, "表情"), join(root, "renamed"));
     writeFileSync(join(root, "index.jsonl"), '{"name":"renamed"}\n', "utf8");
-    writeFileSync(join(root, "recent", "desktop.csv"), "package,name,time\nrenamed,a.png,20\n", "utf8");
+    writeFileSync(join(root, "__emorepo_recent", "desktop.csv"), "package,name,time\nrenamed,a.png,20\n", "utf8");
 
     const snapshot = loadRepositorySnapshot(root);
     assert.deepEqual(snapshot.packs.map((pack) => pack.name), ["表情"]);
     assert.equal(existsSync(transaction), false);
     assert.equal(readFileSync(join(root, "index.jsonl"), "utf8"), originalRoot);
-    assert.equal(readFileSync(join(root, "recent", "desktop.csv"), "utf8"), originalRecent);
+    assert.equal(readFileSync(join(root, "__emorepo_recent", "desktop.csv"), "utf8"), originalRecent);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

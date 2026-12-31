@@ -1,4 +1,5 @@
 import { selectRecentlyAddedItems } from "./core/recently-added.mjs";
+import { rankUsage } from "./core/usage.mjs";
 
 const TOOLBAR_ID = "emorepo-ll-toolbar-button";
 const PANEL_ID = "emorepo-ll-panel";
@@ -15,6 +16,15 @@ const LOCAL_EMOTICON_ICON = `<svg viewBox="0 0 200 200" aria-hidden="true">
   <path fill="currentColor" d="M185 190H15c-8.3 0-15-6.7-15-14.9V24.9C0 16.7 6.7 10 15 10h87.7c8.3 0 15 6.7 15 14.9v13.3c0 2.8 2.2 5 5 5H185c8.3 0 15 6.7 15 14.9v116.9c0 8.2-6.7 14.9-15 14.9ZM20 24.6c-2.6 0-4.7 2.1-4.7 4.7v141.5c0 2.6 2.1 4.7 4.7 4.7h160c2.6 0 4.7-2.1 4.7-4.7V60.6c0-2.6-2.1-4.7-4.7-4.7h-59.6c-7.8 0-15.1-6.3-15.1-14.1V29.3c0-2.6-2.1-4.7-4.7-4.7H20Z"/>
   <path fill="currentColor" d="M51.3 134.5a69 69 0 0 0 97.5 0 7.35 7.35 0 0 0-10.4-10.4 54.2 54.2 0 0 1-76.6 0 7.35 7.35 0 0 0-10.5 10.4ZM65.3 95.8a11.5 11.5 0 1 0 0-23 11.5 11.5 0 0 0 0 23ZM134.6 95.8a11.5 11.5 0 1 0 0-23 11.5 11.5 0 0 0 0 23Z"/>
 </svg>`;
+const PANEL_ACTIONS = {
+  sync: ["同步 Git", "M20 10a8 8 0 0 0-14-3L4 9m0-5v5h5M4 14a8 8 0 0 0 14 3l2-2m0 5v-5h-5"],
+  edit: ["编辑", "M4 15.5 16.5 3a2.12 2.12 0 0 1 3 0L21 4.5a2.12 2.12 0 0 1 0 3L8.5 20 3 21l1-5.5ZM14 5.5l4.5 4.5"],
+  move: ["移动所选表情", "M11 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M12 16h9m-4-4 4 4-4 4"],
+  delete: ["删除所选表情", "M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7m4-7v7"],
+  complete: ["完成", "m4 12 5 5L20 6"],
+  cancel: ["取消", "m5 5 14 14M19 5 5 19"],
+  busy: ["处理中", "M21 12a9 9 0 1 1-9-9"],
+};
 const MESSAGE_MENU_LABELS = new Set(["复制", "转发", "收藏", "多选", "引用", "回复", "撤回", "删除", "+1"]);
 const CONTEXT_LIFETIME_MS = 2000;
 const IMAGE_RELEASE_DELAY_MS = 900;
@@ -22,9 +32,11 @@ const NAVIGATION_SETTLE_MS = 250;
 
 let config = null;
 let snapshot = null;
+let renderedSnapshot = null;
 let panel = null;
 let toolbarButton = null;
-let activePackName = RECENT_GROUP_ID;
+let activePackName = "";
+let usageRanking = null;
 let ensureScheduled = false;
 let activePackSyncTimer = null;
 let pendingImageContext = null;
@@ -36,7 +48,6 @@ let emoticonPreviewTimer = null;
 let contextTarget = null;
 let contextPoint = null;
 let toastTimer = null;
-let collapsedExpanded = false;
 let multiSelectMode = false;
 const selectedItems = new Map();
 const editOriginalOrders = new Map();
@@ -44,6 +55,7 @@ const editDraftOrders = new Map();
 let editOriginalPackOrder = [];
 let editDraftPackOrder = [];
 let editPreviousActivePackName = "";
+let editScrollAnchor = null;
 let dragState = null;
 let suppressItemClick = false;
 let packDragState = null;
@@ -95,44 +107,49 @@ function injectStyle() {
     #${TOOLBAR_ID} .er-toolbar-action:hover { color: var(--brand_standard, currentColor); background: var(--overlay_hover, color-mix(in srgb, currentColor 9%, transparent)); }
     #${TOOLBAR_ID} .er-toolbar-action:active { background: var(--overlay_pressed, color-mix(in srgb, currentColor 14%, transparent)); }
     #${TOOLBAR_ID} .er-toolbar-action:focus-visible { box-shadow: 0 0 0 2px var(--brand_standard, #0099ff); }
-    #${TOOLBAR_ID} .er-toolbar-icon { width: 22px; height: 22px; display: block; }
+    #${TOOLBAR_ID} .er-toolbar-icon { width: 18px; height: 18px; display: block; }
     #${TOOLBAR_ID} .er-toolbar-icon svg { width: 100%; height: 100%; display: block; }
     #${PANEL_ID} { position: absolute; z-index: 10020; display: grid; grid-template-rows: 48px minmax(0, 1fr); box-sizing: border-box; overflow: hidden; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 18px 48px rgb(0 0 0 / 24%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: translateY(10px) scale(.97); transform-origin: left bottom; transition: opacity 150ms ease, transform 150ms ease; }
     #${PANEL_ID}[data-open="true"] { opacity: 1; pointer-events: auto; transform: translateY(0) scale(1); }
     #${PANEL_ID}[data-warming="true"] { visibility: hidden; }
     #${PANEL_ID} .er-panel-header { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px 8px 14px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+    #${PANEL_ID} .er-resize { position: absolute; z-index: 4; inset: 0 10px auto; height: 9px; cursor: ns-resize; touch-action: none; user-select: none; }
+    #${PANEL_ID} .er-resize::after { content: ""; display: block; width: 40px; height: 3px; margin: 3px auto; border-radius: 4px; background: currentColor; opacity: .25; }
+    #${PANEL_ID} .er-resize:is(:hover,:active,:focus-visible)::after { background: var(--brand_standard, #0099ff); opacity: 1; }
     #${PANEL_ID} .er-heading { min-width: 0; flex: 1 1 auto; }
     #${PANEL_ID} .er-title { overflow: hidden; font-size: 15px; font-weight: 650; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
     #${PANEL_ID} .er-pack-title { overflow: hidden; color: var(--text_secondary, color-mix(in srgb, currentColor 65%, transparent)); font-size: 11px; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
-    #${PANEL_ID} .er-sync, #${PANEL_ID} .er-multi-select, #${PANEL_ID} .er-edit-complete, #${PANEL_ID} .er-batch-move, #${PANEL_ID} .er-batch-delete { height: 28px; min-width: 28px; flex: 0 0 auto; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 8px; padding: 0 8px; background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; cursor: pointer; }
-    #${PANEL_ID} .er-sync:hover, #${PANEL_ID} .er-multi-select:hover, #${PANEL_ID} .er-edit-complete:hover:not(:disabled), #${PANEL_ID} .er-batch-move:hover:not(:disabled), #${PANEL_ID} .er-batch-delete:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
-    #${PANEL_ID} .er-edit-complete { color: var(--brand_standard, #0099ff); }
-    #${PANEL_ID} .er-batch-delete { color: var(--error_standard, #ff5c5c); }
-    #${PANEL_ID} .er-edit-complete:disabled, #${PANEL_ID} .er-batch-move:disabled, #${PANEL_ID} .er-batch-delete:disabled { cursor: default; opacity: .45; }
-    #${PANEL_ID} .er-edit-count { flex: 0 0 auto; color: var(--text_secondary, currentColor); font-size: 11px; white-space: nowrap; }
+    #${PANEL_ID} .er-panel-header button { display: grid; place-items: center; width: 30px; height: 30px; flex: none; padding: 0; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+    #${PANEL_ID} .er-panel-header button:hover:not(:disabled) { background: var(--overlay_hover, color-mix(in srgb, currentColor 9%, transparent)); }
+    #${PANEL_ID} .er-panel-header button:focus-visible { outline: 2px solid var(--brand_standard, #0099ff); }
+    #${PANEL_ID} .er-panel-header button:disabled { cursor: default; opacity: .42; }
+    #${PANEL_ID} .er-panel-header button[data-icon="busy"] svg { animation: emorepo-spin 1s linear infinite; }
+    @keyframes emorepo-spin { to { transform: rotate(360deg); } }
+    #${PANEL_ID} .er-panel-header .er-edit-complete { color: var(--brand_standard, #0099ff); }
+    #${PANEL_ID} .er-panel-header .er-batch-delete { color: var(--error_standard, #ff5c5c); }
+    #${PANEL_ID} .er-edit-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text_secondary, currentColor); font-size: 11px; white-space: nowrap; }
+    #${PANEL_ID}[data-compact="true"] .er-panel-header { gap: 3px; padding-inline: 8px; }
     #${PANEL_ID} [hidden] { display: none !important; }
     #${PANEL_ID}[data-multi-select="true"] .er-sync { display: none; }
-    #${PANEL_ID}[data-multi-select="true"] [data-virtual="true"] { display: none !important; }
-    #${PANEL_ID} .er-panel-body { display: grid; grid-template-columns: minmax(0, 1fr) 56px; min-height: 0; }
+    #${PANEL_ID}[data-multi-select="true"] :is(.er-recent-slot, .er-folder[data-virtual="true"]) { display: none; }
+    #${PANEL_ID} .er-panel-body { --er-cover: 56px; display: grid; grid-template-columns: minmax(0, 1fr) calc(var(--er-cover) + 8px); min-height: 0; }
     #${PANEL_ID} .er-content { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; scroll-behavior: smooth; }
-    #${PANEL_ID} .er-sidebar { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); }
-    #${PANEL_ID} .er-rail-fixed:empty { display: none; }
-    #${PANEL_ID} .er-recent-slot { display: grid; grid-auto-rows: 54px; gap: 1px; box-sizing: border-box; padding: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
-    #${PANEL_ID} .er-collapsed-slot { padding: 0; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
-    #${PANEL_ID} .er-tabs { min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 1px; padding: 0; overflow-x: hidden; overflow-y: auto; }
-    #${PANEL_ID} .er-tab, #${PANEL_ID} .er-collapsed-toggle { position: relative; width: 100%; min-height: 54px; flex: 0 0 auto; border: 0; border-radius: 7px; padding: 0; overflow: hidden; background: transparent; color: inherit; cursor: pointer; }
+    #${PANEL_ID} .er-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); }
+    #${PANEL_ID} .er-recent-slot:empty { display: none; }
+    #${PANEL_ID} .er-recent-slot, #${PANEL_ID} .er-tabs { display: flex; flex-direction: column; gap: 1px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
+    #${PANEL_ID} .er-recent-slot { flex: none; max-height: calc(100% - var(--er-cover) - 6px); box-sizing: border-box; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+    #${PANEL_ID} .er-tabs { flex: 1; min-height: 0; }
+    #${PANEL_ID} .er-tab { position: relative; width: 100%; height: calc(var(--er-cover) + 6px); flex: none; border: 0; border-radius: 7px; padding: 0; overflow: hidden; background: transparent; color: inherit; cursor: pointer; }
     #${PANEL_ID}[data-multi-select="true"] .er-tabs > .er-tab { touch-action: none; user-select: none; -webkit-user-select: none; }
     #${PANEL_ID} .er-tab[data-dragging="true"] { opacity: .4; outline: 2px dashed var(--brand_standard, #0099ff); outline-offset: -2px; }
-    #${PANEL_ID} .er-tab:hover, #${PANEL_ID} .er-tab[data-active="true"], #${PANEL_ID} .er-collapsed-toggle:hover, #${PANEL_ID} .er-collapsed-toggle[data-expanded="true"] { background: color-mix(in srgb, currentColor 11%, transparent); }
-    #${PANEL_ID} .er-tabs > .er-collapsed-toggle[data-expanded="true"] { position: sticky; top: 0; bottom: 0; z-index: 3; background: var(--background-color-cb, var(--bg_top_standard, #fff)); box-shadow: 0 -1px 0 color-mix(in srgb, currentColor 12%, transparent), 0 1px 0 color-mix(in srgb, currentColor 12%, transparent); }
-    #${PANEL_ID} .er-tab[data-active="true"]::before { content: ""; position: absolute; left: 0; top: 12px; width: 3px; height: 30px; border-radius: 9px; background: var(--brand_standard, #0099ff); }
-    #${PANEL_ID} .er-tab-image, #${PANEL_ID} .er-tab-fallback { width: 48px; height: 48px; margin: 3px auto; display: block; border-radius: 8px; background: rgb(0 0 0 / 8%); object-fit: cover; pointer-events: none; }
+    #${PANEL_ID} .er-tab:hover, #${PANEL_ID} .er-tab[data-active="true"] { background: color-mix(in srgb, currentColor 9%, transparent); }
+    #${PANEL_ID} .er-tab[data-active="true"]::before { content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 3px; height: 30px; border-radius: 9px; background: var(--brand_standard, #0099ff); }
+    #${PANEL_ID} .er-tab-image, #${PANEL_ID} .er-tab-fallback, #${PANEL_ID} .er-tab[data-collapsed="true"]::after { width: var(--er-cover); height: var(--er-cover); margin: 3px auto; display: block; border-radius: 8px; background: rgb(0 0 0 / 8%); object-fit: cover; pointer-events: none; }
+    #${PANEL_ID} .er-tab[data-collapsed="true"]::after { content: ""; position: absolute; inset: 0; background: rgb(128 128 128 / 50%); }
     #${PANEL_ID} img[data-src] { opacity: 0; transition: opacity 100ms ease; }
     #${PANEL_ID} img[data-src][data-loaded="true"] { opacity: 1; }
     #${PANEL_ID} .er-tab-fallback { display: grid; place-items: center; font-size: 19px; }
-    #${PANEL_ID} .er-tab-label { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 0; background: rgb(0 0 0 / 58%); color: #fff; font-size: 10px; line-height: 14px; text-align: center; text-overflow: ellipsis; text-shadow: rgb(0 0 0 / 35%) 0 1px 1px; white-space: nowrap; }
-    #${PANEL_ID} .er-collapsed-icon { width: 100%; height: 38px; margin: 0; display: grid; place-items: center; border-radius: 7px; background: color-mix(in srgb, currentColor 9%, transparent); font-size: 20px; line-height: 1; }
-    #${PANEL_ID} .er-collapsed-label { display: block; overflow: hidden; margin: 0; color: var(--text_secondary, currentColor); font-size: 10px; line-height: 14px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+    #${PANEL_ID} .er-tab-label { position: absolute; z-index: 1; inset: auto 2px 5px; overflow: hidden; color: #fff; font-size: 12px; font-weight: 650; line-height: 18px; text-align: center; text-overflow: ellipsis; paint-order: stroke fill; -webkit-text-stroke: 1.6px rgb(0 0 0 / 85%); text-shadow: 0 1px 2px #000, 0 0 4px #000, 0 1px 5px #000; white-space: nowrap; pointer-events: none; }
     #${PANEL_ID} .er-status { padding: 14px; white-space: pre-wrap; overflow: auto; }
     #${PANEL_ID} .er-folder { padding: 0 6px 8px; }
     #${PANEL_ID} .er-folder-title { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 2px 5px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 86%, transparent); color: var(--text_primary, currentColor); font-size: 13px; font-weight: 650; backdrop-filter: blur(12px); }
@@ -147,18 +164,14 @@ function injectStyle() {
     #${PANEL_ID} .er-item[data-drop-position]::before { content: ""; position: absolute; z-index: 3; top: 6px; bottom: 6px; width: 3px; border-radius: 3px; background: var(--brand_standard, #0099ff); box-shadow: 0 0 0 1px color-mix(in srgb, var(--background-color-cb, #fff) 72%, transparent); }
     #${PANEL_ID} .er-item[data-drop-position="before"]::before { left: -3px; }
     #${PANEL_ID} .er-item[data-drop-position="after"]::before { right: -3px; }
-    #${PANEL_ID}[data-multi-select="true"] .er-item[data-virtual="true"] { cursor: default; opacity: .55; }
     #${PANEL_ID} .er-item img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-drag: none; }
-    #${PANEL_ID}[data-compact="true"] .er-panel-body { grid-template-columns: minmax(0, 1fr) 50px; }
-    #${PANEL_ID}[data-compact="true"] .er-tab, #${PANEL_ID}[data-compact="true"] .er-collapsed-toggle { min-height: 48px; }
-    #${PANEL_ID}[data-compact="true"] .er-recent-slot { grid-auto-rows: 48px; }
-    #${PANEL_ID}[data-compact="true"] .er-tab-image, #${PANEL_ID}[data-compact="true"] .er-tab-fallback { width: 42px; height: 42px; }
-    #${PANEL_ID}[data-compact="true"] .er-collapsed-icon { height: 34px; }
-    .emorepo-ll-emoticon-preview { position: absolute; z-index: 10030; display: flex; align-items: center; justify-content: center; width: 220px; height: 220px; box-sizing: border-box; padding: 12px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: scale(.96); transition: opacity 120ms ease, transform 120ms ease; }
+    #${PANEL_ID}[data-compact="true"] .er-panel-body { --er-cover: 48px; }
+    .emorepo-ll-emoticon-preview { position: absolute; z-index: 10030; display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--background-color-cb, var(--bg_top_standard, #fff)) 92%, transparent); color: var(--text_primary, #111); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: scale(.96); transition: opacity 120ms ease, transform 120ms ease; }
     .emorepo-ll-emoticon-preview[data-open="true"] { opacity: 1; transform: scale(1); }
     .emorepo-ll-emoticon-preview[data-placement="above"] { transform-origin: center bottom; }
     .emorepo-ll-emoticon-preview[data-placement="below"] { transform-origin: center top; }
-    .emorepo-ll-emoticon-preview img { display: block; max-width: 196px; max-height: 196px; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+    .emorepo-ll-emoticon-preview img { flex: 1; width: 100%; box-sizing: border-box; padding: 8px; min-height: 0; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+    .emorepo-ll-emoticon-preview span:not(:empty) { flex: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; max-height: 50%; box-sizing: border-box; overflow: hidden; padding: 5px 10px; background: rgb(18 22 30 / 75%); color: #fff; overflow-wrap: anywhere; text-align: center; font-size: 13px; line-height: 18px; }
     .emorepo-ll-settings { --er-control-bg: var(--bg_top_light, var(--fill_light_primary, Canvas)); --er-panel-bg: var(--fill_light_primary, var(--bg_bottom_standard, Canvas)); --er-border: var(--border_dark, color-mix(in srgb, currentColor 18%, transparent)); width: 100%; box-sizing: border-box; color: var(--text_primary, CanvasText); }
     @keyframes emorepo-placeholder { from { background-position: 100% 0; } to { background-position: -100% 0; } }
     @media (prefers-reduced-motion: reduce) { #${PANEL_ID} .er-grid-placeholder { animation: none; } }
@@ -183,6 +196,7 @@ function injectStyle() {
     .emorepo-ll-settings .er-switch input { position: absolute; opacity: 0; pointer-events: none; }
     .emorepo-ll-settings .er-switch-track { position: absolute; inset: 0; border-radius: 12px; background: var(--fill_standard_primary, #8b8f96); transition: background .18s ease; cursor: pointer; }
     .emorepo-ll-settings .er-switch-track::after { content: ""; position: absolute; width: 14px; height: 14px; left: 3px; top: 3px; border-radius: 50%; background: var(--icon_white, #fff); box-shadow: 0 1px 4px rgb(0 0 0 / 22%); transition: transform .18s ease; }
+    .emorepo-ll-settings .er-switch input:disabled + .er-switch-track { cursor: not-allowed; opacity: .4; }
     .emorepo-ll-settings .er-switch input:checked + .er-switch-track { background: var(--brand_standard, #0099ff); }
     .emorepo-ll-settings .er-switch input:checked + .er-switch-track::after { transform: translateX(14px); }
     .emorepo-ll-settings .er-switch input:focus-visible + .er-switch-track { box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand_standard, #0099ff) 30%, transparent); }
@@ -341,39 +355,57 @@ function ensureToolbar() {
   return true;
 }
 
+function setActionIcon(button, icon) {
+  if (button.dataset.icon === icon) return;
+  const [label, path] = PANEL_ACTIONS[icon];
+  button.dataset.icon = icon;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.innerHTML = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+}
+
 function createPanel() {
   if (panel?.isConnected) return panel;
   const host = getPanelInputArea();
   if (!host) return null;
   panel = document.createElement("section");
+  renderedSnapshot = null;
   panelContentDirty = true;
   panel.id = PANEL_ID;
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", "EmoRepo 本地表情");
   panel.setAttribute("aria-hidden", "true");
   panel.innerHTML = `
+    <div class="er-resize" role="separator" tabindex="0" aria-label="面板高度" aria-valuemin="160" title="拖动调整高度，双击恢复自动"></div>
     <header class="er-panel-header">
       <div class="er-heading"><div class="er-title">EmoRepo</div><div class="er-pack-title">本地表情</div></div>
-      <button class="er-sync" type="button" title="同步 Git">同步</button>
+      <button class="er-sync" type="button"></button>
       <span class="er-edit-count" hidden>已选 0</span>
-      <button class="er-batch-move" type="button" hidden disabled>移动</button>
-      <button class="er-batch-delete" type="button" hidden disabled>删除</button>
-      <button class="er-edit-complete" type="button" hidden>完成</button>
-      <button class="er-multi-select" type="button">多选</button>
+      <button class="er-batch-move" type="button" hidden disabled></button>
+      <button class="er-batch-delete" type="button" hidden disabled></button>
+      <button class="er-edit-complete" type="button" hidden></button>
+      <button class="er-edit" type="button"></button>
     </header>
     <div class="er-panel-body">
       <main class="er-content"><div class="er-status">正在读取仓库…</div></main>
-      <aside class="er-sidebar" aria-label="表情分组"><div class="er-rail-fixed er-recent-slot"></div><div class="er-tabs"></div><div class="er-rail-fixed er-collapsed-slot"></div></aside>
+      <aside class="er-sidebar" aria-label="表情分组"><div class="er-recent-slot"></div><div class="er-tabs"></div></aside>
     </div>
     <div class="er-context-menu" data-open="false" role="menu"></div>
     <div class="er-dialog-layer" data-open="false"></div>
     <div class="er-toast" data-open="false" role="status" aria-live="polite"></div>
   `;
-  panel.querySelector(".er-sync").addEventListener("click", runManualGitSync);
-  panel.querySelector(".er-multi-select").addEventListener("click", toggleMultiSelectMode);
-  panel.querySelector(".er-batch-move").addEventListener("click", showBatchMoveDialog);
-  panel.querySelector(".er-batch-delete").addEventListener("click", confirmBatchDelete);
-  panel.querySelector(".er-edit-complete").addEventListener("click", completeEditSession);
+  for (const [selector, icon, handler] of [
+    [".er-sync", "sync", runManualGitSync],
+    [".er-edit", "edit", toggleEditMode],
+    [".er-batch-move", "move", showBatchMoveDialog],
+    [".er-batch-delete", "delete", confirmBatchDelete],
+    [".er-edit-complete", "complete", completeEditSession],
+  ]) {
+    const button = panel.querySelector(selector);
+    setActionIcon(button, icon);
+    button.addEventListener("click", handler);
+  }
+  bindPanelResize(panel.querySelector(".er-resize"));
   panel.addEventListener("click", handlePanelClick);
   panel.addEventListener("contextmenu", handlePanelContextMenu);
   panel.addEventListener("mouseover", handleEmoticonMouseOver);
@@ -411,7 +443,51 @@ function getChatContentTop(inputArea) {
   return Number.isFinite(top) ? top : 8;
 }
 
-function updatePanelGeometry() {
+function bindPanelResize(handle) {
+  let drag = null;
+  const save = async (panelHeight) => {
+    if (config?.panelHeight === panelHeight) return;
+    try {
+      await window.emoRepoLL.updateConfig({ panelHeight });
+    } catch (error) {
+      updatePanelGeometry();
+      showToast(`面板高度保存失败：${error.message}`, "error");
+    }
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    hideEmoticonPreview();
+    closeContextMenu();
+    drag = { id: event.pointerId, y: event.clientY, height: panel.offsetHeight };
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (drag?.id !== event.pointerId) return;
+    updatePanelGeometry(drag.height + drag.y - event.clientY);
+  });
+  handle.addEventListener("pointerup", (event) => {
+    if (drag?.id !== event.pointerId) return;
+    const previous = drag.height;
+    drag = null;
+    if (panel.dataset.open === "true" && panel.offsetHeight !== previous) void save(panel.offsetHeight);
+  });
+  handle.addEventListener("lostpointercapture", () => {
+    if (!drag) return;
+    drag = null;
+    updatePanelGeometry();
+  });
+  handle.addEventListener("dblclick", () => void save(0));
+  handle.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") void save(0);
+    else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      updatePanelGeometry(panel.offsetHeight + (event.key === "ArrowUp" ? 16 : -16));
+      void save(panel.offsetHeight);
+    }
+  });
+}
+
+function updatePanelGeometry(preferredHeight = config?.panelHeight || undefined) {
   if (!panel?.isConnected) return false;
   const inputArea = getPanelInputArea();
   if (!inputArea) return false;
@@ -427,7 +503,10 @@ function updatePanelGeometry() {
   const width = Math.min(560, availableWidth);
   const viewportHeight = Math.max(document.documentElement?.clientHeight || 0, window.innerHeight || 0);
   const responsiveHeight = Math.min(900, Math.max(450, Math.round(viewportHeight * 0.72)));
-  const height = Math.min(responsiveHeight, availableHeight);
+  const height = Math.min(Math.max(160, Math.round(preferredHeight ?? responsiveHeight)), Math.floor(availableHeight));
+  const handle = panel.querySelector(".er-resize");
+  handle.setAttribute("aria-valuenow", String(height));
+  handle.setAttribute("aria-valuemax", String(Math.floor(availableHeight)));
   const minLeft = areaRect.left + edge;
   const maxLeft = Math.max(minLeft, areaRect.right - edge - width);
   const preferredLeft = buttonRect.left;
@@ -462,7 +541,7 @@ async function runManualGitSync(event) {
   event.stopPropagation();
   const button = panel.querySelector(".er-sync");
   button.disabled = true;
-  button.textContent = "…";
+  setActionIcon(button, "busy");
   try {
     const result = await window.emoRepoLL.syncGit();
     if (!result.success) throw new Error(result.lastError || "Git 同步失败");
@@ -471,7 +550,7 @@ async function runManualGitSync(event) {
     log("git.syncFailed", { message: error?.message || String(error) });
   } finally {
     button.disabled = false;
-    button.textContent = "同步";
+    setActionIcon(button, "sync");
   }
 }
 
@@ -499,9 +578,11 @@ async function openPanel({ openedAt = performance.now(), source = "unknown" } = 
   observePanelBounds();
   log("panel.opening", { source, hasSnapshot: Boolean(snapshot), panelContentDirty, reuseStats });
   if (snapshot) {
-    const renderRequired = panelContentDirty;
-    if (renderRequired) renderPanel();
-    else startPanelObservers();
+    const renderRequired = panelContentDirty || rankingChanged();
+    if (renderRequired) {
+      chooseValidActivePack();
+      renderPanel({ scrollAnchor: captureContentScroll() });
+    } else startPanelObservers();
     log("panel.opened", {
       mode: renderRequired ? "memory-rerender" : "hot",
       source,
@@ -519,7 +600,7 @@ async function openPanel({ openedAt = performance.now(), source = "unknown" } = 
 function closePanel(reason = "unknown") {
   const wasOpen = panel?.dataset.open === "true";
   const openedDurationMs = panelOpenedAt ? Math.round((performance.now() - panelOpenedAt) * 10) / 10 : 0;
-  const needsNormalRender = multiSelectMode || collapsedExpanded;
+  const needsNormalRender = multiSelectMode;
   hideEmoticonPreview();
   closeContextMenu();
   const dialogLayer = panel?.querySelector?.(".er-dialog-layer");
@@ -533,8 +614,8 @@ function closePanel(reason = "unknown") {
   activePackSyncTimer = null;
   panelResizeObserver?.disconnect();
   panelResizeObserver = null;
-  const retainedImages = wasOpen && !needsNormalRender ? retainPanelImagesForReuse() : 0;
-  stopPanelObservers({ pauseImages: needsNormalRender });
+  const retainedImages = wasOpen ? retainPanelImagesForReuse() : 0;
+  stopPanelObservers();
   const retainedStats = getManagedImageStats();
   if (panel) {
     delete panel.dataset.warming;
@@ -544,20 +625,13 @@ function closePanel(reason = "unknown") {
   cancelAnimationFrame(folderPositionFrame);
   folderPositionFrame = 0;
   folderPositions = [];
-  if (needsNormalRender) panelContentDirty = true;
-  collapsedExpanded = false;
-  multiSelectMode = false;
-  selectedItems.clear();
-  editOriginalOrders.clear();
-  editDraftOrders.clear();
-  editOriginalPackOrder = [];
-  editDraftPackOrder = [];
-  editPreviousActivePackName = "";
-  editSaveInFlight = false;
-  pendingReorderPackages.clear();
-  clearItemDragState();
-  clearPackDragState();
-  updateMultiSelectUi();
+  if (needsNormalRender) {
+    panelContentDirty = true;
+    clearEditSessionState();
+    editPreviousActivePackName = "";
+    editScrollAnchor = null;
+    updateMultiSelectUi();
+  }
   panelOpenedAt = 0;
   if (wasOpen) log("panel.closed", { reason, openedDurationMs, retainedImages, retainedStats });
 }
@@ -614,7 +688,10 @@ async function refreshPanelNow({ openedAt = performance.now(), source = "refresh
   panelContentDirty = true;
   try {
     const configStartedAt = performance.now();
-    if (!config) config = await window.emoRepoLL.getConfig();
+    if (!config) {
+      config = await window.emoRepoLL.getConfig();
+      updatePanelGeometry();
+    }
     const repositoryStartedAt = performance.now();
     if (!config.repositoryPath) throw new Error("尚未选择 EmoRepo 仓库，请先进入 LiteLoader 设置完成配置。");
     snapshot = await window.emoRepoLL.loadRepository();
@@ -643,7 +720,6 @@ async function refreshPanelNow({ openedAt = performance.now(), source = "refresh
     content.appendChild(status);
     element.querySelector(".er-tabs").textContent = "";
     element.querySelector(".er-recent-slot").textContent = "";
-    element.querySelector(".er-collapsed-slot").textContent = "";
     log("repository.error", { message: error?.message || String(error), stack: error?.stack || "" });
   } finally {
     if (element.dataset.open !== "true") delete element.dataset.warming;
@@ -669,7 +745,13 @@ function verifyCachedRepository() {
       panelContentDirty = true;
       if (panel?.dataset.open === "true") await refreshPanel({ openedAt: startedAt });
     })
-    .catch((error) => log("repository.revisionCheckFailed", { message: error?.message || String(error) }))
+    .catch(async (error) => {
+      log("repository.revisionCheckFailed", { message: error?.message || String(error) });
+      if (snapshot !== checkedSnapshot) return;
+      snapshot = null;
+      invalidateVirtualGroups();
+      if (panel?.dataset.open === "true") await refreshPanel();
+    })
     .finally(() => {
       if (panelRevisionCheckPromise === operation) panelRevisionCheckPromise = null;
     });
@@ -678,59 +760,61 @@ function verifyCachedRepository() {
 }
 
 function chooseValidActivePack() {
-  const names = new Set(snapshot.packs
-    .filter((pack) => multiSelectMode || !pack.collapsed || collapsedExpanded)
-    .map((pack) => pack.name));
   const virtualGroups = multiSelectMode ? [] : getVirtualGroups();
-  virtualGroups.forEach((group) => names.add(group.id));
-  if (names.has(activePackName)) return;
+  if (snapshot.packs.some((pack) => pack.name === activePackName)
+    || virtualGroups.some((group) => group.id === activePackName)) return;
   const firstNormal = snapshot.packs.find((pack) => !pack.collapsed);
-  const firstCollapsed = collapsedExpanded ? snapshot.packs.find((pack) => pack.collapsed) : null;
-  activePackName = virtualGroups[0]?.id || firstNormal?.name || firstCollapsed?.name || "";
+  activePackName = virtualGroups[0]?.id || firstNormal?.name || snapshot.packs[0]?.name || "";
 }
 
-function getRecentGroup() {
-  return snapshot.recent.items.length
-    ? {
-      id: RECENT_GROUP_ID,
-      name: "最近使用",
-      railName: "最近",
-      icon: snapshot.recent.items[0]?.path || "",
-      items: snapshot.recent.items,
-      virtual: true,
+function rankingChanged() {
+  if (!usageRanking || !snapshot.usage.length) return false;
+  const next = rankUsage(snapshot.packs, snapshot.usage, config.recentLimit);
+  const sameOrder = (a, b) => a.length === b.length && a.every((item, i) => item.path === b[i].path);
+  let changed = !sameOrder(next.frequent, usageRanking.frequent) || next.ordered.size !== usageRanking.ordered.size;
+  if (!changed) {
+    for (const [name, items] of next.ordered) {
+      if (sameOrder(items, usageRanking.ordered.get(name) ?? [])) continue;
+      changed = true;
+      break;
     }
-    : null;
-}
-
-function getRecentlyAddedGroup() {
-  const items = selectRecentlyAddedItems(snapshot, RECENTLY_ADDED_LIMIT);
-  return items.length
-    ? {
-      id: RECENTLY_ADDED_GROUP_ID,
-      name: "最近添加",
-      railName: "新增",
-      icon: items[0]?.path || "",
-      items,
-      virtual: true,
-    }
-    : null;
+  }
+  if (!changed) return false;
+  usageRanking = next;
+  cachedVirtualGroupsSnapshot = null;
+  return true;
 }
 
 function getVirtualGroups() {
   if (cachedVirtualGroupsSnapshot === snapshot) return cachedVirtualGroups;
+  if (cachedVirtualGroupsSnapshot) usageRanking = null;
   cachedVirtualGroupsSnapshot = snapshot;
-  cachedVirtualGroups = [getRecentGroup(), getRecentlyAddedGroup()].filter(Boolean);
+  const frequent = config.recordUsage && config.sortByUsage;
+  if (frequent) usageRanking ??= rankUsage(snapshot.packs, snapshot.usage, config.recentLimit);
+  const items = frequent ? usageRanking.frequent : snapshot.recent.items;
+  // Android 只有一个顶部入口，最近添加排除的也是当前入口实际展示的图。
+  const added = selectRecentlyAddedItems({ packs: snapshot.packs, recent: { items } }, RECENTLY_ADDED_LIMIT);
+  cachedVirtualGroups = [];
+  if (items.length) cachedVirtualGroups.push({
+    id: RECENT_GROUP_ID, name: frequent ? "常用表情" : "最近使用", railName: frequent ? "常用" : "最近",
+    icon: items[0].path, items, virtual: true,
+  });
+  if (added.length) cachedVirtualGroups.push({
+    id: RECENTLY_ADDED_GROUP_ID, name: "最近添加", railName: "新增", icon: added[0].path, items: added, virtual: true,
+  });
   return cachedVirtualGroups;
 }
 
 function invalidateVirtualGroups() {
+  usageRanking = null;
   cachedVirtualGroupsSnapshot = null;
   cachedVirtualGroups = [];
 }
 
-function applyRecentSnapshot(recent, repositoryRevision = "") {
+function applyRecentSnapshot(recent, repositoryRevision = "", usage) {
   if (!snapshot || !Array.isArray(recent?.items) || !Array.isArray(recent?.records) || !Array.isArray(recent?.files)) return false;
   snapshot.recent = recent;
+  if (usage) snapshot.usage = usage;
   if (repositoryRevision) snapshot.repositoryRevision = repositoryRevision;
   snapshot.counts.recentFiles = recent.files.length;
   snapshot.counts.recentRecords = recent.records.length;
@@ -751,7 +835,8 @@ function packToGroup(pack) {
     name: pack.name,
     railName: pack.name,
     icon: pack.icon,
-    items: draftOrder ? draftOrder.map((md5) => itemsByMd5.get(md5)).filter(Boolean) : pack.items,
+    items: draftOrder ? draftOrder.map((md5) => itemsByMd5.get(md5)).filter(Boolean)
+      : multiSelectMode ? pack.items : usageRanking?.ordered.get(pack.name) ?? pack.items,
     virtual: false,
     collapsed: pack.collapsed === true,
   };
@@ -765,29 +850,11 @@ function getOrderedSnapshotPacks() {
 
 function getPanelGroups() {
   const packs = getOrderedSnapshotPacks();
-  if (multiSelectMode) return packs.map(packToGroup);
   const virtual = getVirtualGroups();
+  if (multiSelectMode) return [...virtual, ...packs.map(packToGroup)];
   const normal = packs.filter((pack) => !pack.collapsed).map(packToGroup);
-  const collapsed = collapsedExpanded
-    ? packs.filter((pack) => pack.collapsed).map(packToGroup)
-    : [];
+  const collapsed = packs.filter((pack) => pack.collapsed).map(packToGroup);
   return [...virtual, ...normal, ...collapsed];
-}
-
-function createCollapsedToggle(count) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "er-collapsed-toggle";
-  button.dataset.expanded = String(collapsedExpanded);
-  button.title = collapsedExpanded ? "收起折叠表情包" : `展开 ${count} 个折叠表情包`;
-  const icon = document.createElement("span");
-  icon.className = "er-collapsed-icon";
-  icon.textContent = collapsedExpanded ? "⌃" : "⌄";
-  const label = document.createElement("span");
-  label.className = "er-collapsed-label";
-  label.textContent = `折叠 ${count}`;
-  button.append(icon, label);
-  return button;
 }
 
 function captureContentScroll() {
@@ -796,7 +863,7 @@ function captureContentScroll() {
   const folders = content.querySelectorAll(":scope > .er-folder");
   if (!folders.length) return null;
   const top = content.getBoundingClientRect().top;
-  const folder = Array.from(folders).find((candidate) => candidate.getBoundingClientRect().bottom > top);
+  const folder = Array.from(folders).find((candidate) => candidate.getBoundingClientRect().bottom > top + 8);
   return {
     packageName: folder?.dataset.pack,
     offset: folder ? folder.getBoundingClientRect().top - top : 0,
@@ -804,55 +871,84 @@ function captureContentScroll() {
   };
 }
 
-function renderPanel({ jumpToActive = true, scrollAnchor = null } = {}) {
+function placeChild(parent, node, index) {
+  const current = parent.children[index];
+  if (current !== node) parent.insertBefore(node, current || null);
+}
+
+// 同一快照内切换手工顺序和常用顺序，只移动顺序变化的节点，保留已解码的图片和 GIF。
+function reconcileGrid(folder, group) {
+  const grid = folder.querySelector(".er-grid");
+  if (!grid) return;
+  delete grid.dataset.reordered;
+  let byPath;
+  for (const [index, item] of group.items.entries()) {
+    if (grid.children[index]?.dataset.path === item.path) continue;
+    byPath ??= new Map(Array.from(grid.children, (button) => [button.dataset.path, button]));
+    const button = byPath.get(item.path) || createItem(item, group.virtual ? item.package : group.id, group.virtual);
+    placeChild(grid, button, index);
+  }
+  while (grid.childElementCount > group.items.length) grid.lastElementChild.remove();
+}
+
+function renderPanel({ scrollAnchor = null } = {}) {
   const tabs = panel.querySelector(".er-tabs");
   const recentSlot = panel.querySelector(".er-recent-slot");
-  const collapsedSlot = panel.querySelector(".er-collapsed-slot");
   const content = panel.querySelector(".er-content");
   const groups = getPanelGroups();
-  const virtualGroups = groups.filter((group) => group.virtual);
-  const normalGroups = groups.filter((group) => !group.virtual && !group.collapsed);
-  const collapsedGroups = groups.filter((group) => group.collapsed);
-  const collapsedCount = snapshot.packs.filter((pack) => pack.collapsed).length;
-  const tabFragment = document.createDocumentFragment();
-  const folderFragment = document.createDocumentFragment();
   hideEmoticonPreview();
-  stopPanelObservers({ pauseImages: true });
-  folderElements.clear();
-  tabElements.clear();
-  folderGroups.clear();
-  activeTabElement = null;
+  stopPanelObservers();
+  panel.dataset.multiSelect = String(multiSelectMode);
   folderPositions = [];
-  tabs.textContent = "";
-  recentSlot.textContent = "";
-  collapsedSlot.textContent = "";
-  scrollContentInstantly(content, content.scrollTop);
-  content.textContent = "";
-  virtualGroups.forEach((group) => recentSlot.appendChild(createTab(group.id, group.railName, group.icon)));
-  if (multiSelectMode) {
-    groups.forEach((group) => tabFragment.appendChild(createTab(group.id, group.railName, group.icon, group.collapsed)));
+  if (renderedSnapshot !== snapshot) {
+    renderedSnapshot = snapshot;
+    folderElements.clear();
+    tabElements.clear();
+    folderGroups.clear();
+    activeTabElement = null;
+    tabs.replaceChildren();
+    recentSlot.replaceChildren();
+    content.replaceChildren();
   } else {
-    normalGroups.forEach((group) => {
-      tabFragment.appendChild(createTab(group.id, group.railName, group.icon, false));
-    });
-    if (collapsedExpanded && collapsedCount) tabFragment.appendChild(createCollapsedToggle(collapsedCount));
-    collapsedGroups.forEach((group) => {
-      tabFragment.appendChild(createTab(group.id, group.railName, group.icon, true));
-    });
+    // 增量更新使用记录时，两个虚拟分组可能从有变无，真实包集合不变。
+    for (const id of [RECENT_GROUP_ID, RECENTLY_ADDED_GROUP_ID]) {
+      if (!folderGroups.has(id) || groups.some((group) => group.id === id)) continue;
+      folderElements.get(id).remove();
+      tabElements.get(id).remove();
+      folderElements.delete(id);
+      tabElements.delete(id);
+      folderGroups.delete(id);
+    }
   }
-  groups.forEach((group) => folderFragment.appendChild(createFolder(group)));
-  tabs.appendChild(tabFragment);
-  content.appendChild(folderFragment);
+  let fixedIndex = 0;
+  let packIndex = 0;
+  for (const [index, group] of groups.entries()) {
+    const previous = folderGroups.get(group.id);
+    if (previous && previous.icon !== group.icon) {
+      tabElements.get(group.id).remove();
+      tabElements.delete(group.id);
+    }
+    const tab = tabElements.get(group.id) || createTab(group.id, group.railName, group.icon, group.collapsed);
+    placeChild(group.virtual ? recentSlot : tabs, tab, group.virtual ? fixedIndex++ : packIndex++);
+    const folder = folderElements.get(group.id) || createFolder(group);
+    if (previous) {
+      folderGroups.set(group.id, group);
+      if (previous.items.length !== group.items.length) {
+        folder.querySelector(".er-folder-count").textContent = String(group.items.length);
+      }
+      if (previous.items !== group.items || folder.querySelector(".er-grid[data-reordered]")) reconcileGrid(folder, group);
+    }
+    placeChild(content, folder, index);
+  }
   updateFolderPlaceholderHeights();
   hydrateFolder(folderElements.get(activePackName));
-  if (!multiSelectMode && collapsedCount && !collapsedExpanded) collapsedSlot.appendChild(createCollapsedToggle(collapsedCount));
-  if (!groups.length) {
+  if (!groups.length && !content.childElementCount) {
     const empty = document.createElement("div");
     empty.className = "er-status";
-    empty.textContent = collapsedCount ? "表情包均已折叠，请点击右下角“折叠”展开。" : "仓库中没有可显示的表情包。";
+    empty.textContent = "仓库中没有可显示的表情包。";
     content.appendChild(empty);
   }
-  setActivePack(activePackName, { scrollRail: jumpToActive });
+  setActivePack(activePackName);
   if (scrollAnchor) {
     const folder = folderElements.get(scrollAnchor.packageName);
     const top = folder
@@ -860,32 +956,9 @@ function renderPanel({ jumpToActive = true, scrollAnchor = null } = {}) {
       : scrollAnchor.scrollTop;
     clearPendingPackJump();
     scrollContentInstantly(content, top);
-  } else if (jumpToActive) jumpToPack(activePackName, false);
+  } else jumpToPack(activePackName, false);
   updateMultiSelectUi();
   startPanelObservers();
-}
-
-function toggleCollapsedGroups() {
-  const collapsedPacks = snapshot?.packs?.filter?.((pack) => pack.collapsed) || [];
-  if (!collapsedPacks.length) return;
-  hideEmoticonPreview();
-  closeContextMenu();
-  const content = panel.querySelector(".er-content");
-  const previousContentScrollTop = content.scrollTop;
-  collapsedExpanded = !collapsedExpanded;
-  if (!collapsedExpanded) {
-    const lastNormal = snapshot.packs.filter((pack) => !pack.collapsed).at(-1);
-    activePackName = lastNormal?.name || getVirtualGroups()[0]?.id || "";
-  }
-  chooseValidActivePack();
-  renderPanel({ jumpToActive: false });
-  content.scrollTop = Math.min(previousContentScrollTop, Math.max(content.scrollHeight - content.clientHeight, 0));
-  if (!collapsedExpanded) return;
-  const tabs = panel.querySelector(".er-tabs");
-  const inlineToggle = tabs.querySelector(".er-collapsed-toggle");
-  const top = Math.max((inlineToggle?.offsetTop || 0) - 2, 0);
-  if (typeof tabs.scrollTo === "function") tabs.scrollTo({ top, behavior: "smooth" });
-  else tabs.scrollTop = top;
 }
 
 function createTab(name, label, iconPath = "", collapsed = false) {
@@ -896,7 +969,8 @@ function createTab(name, label, iconPath = "", collapsed = false) {
   button.dataset.virtual = String(isVirtualGroupId(name));
   button.dataset.collapsed = String(collapsed);
   button.dataset.active = String(name === activePackName);
-  button.title = label;
+  button.title = collapsed ? `${label}（已折叠）` : label;
+  button.setAttribute("aria-label", button.title);
   let icon;
   if (iconPath) {
     icon = document.createElement("img");
@@ -979,7 +1053,8 @@ function createItem(item, packageName, virtual = false) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "er-item";
-  button.title = item.name;
+  button.setAttribute("aria-label", item.label || "表情");
+  if (item.label) button.dataset.label = item.label;
   button.dataset.path = item.path;
   button.dataset.package = packageName;
   button.dataset.name = item.name;
@@ -1126,9 +1201,10 @@ function startPanelObservers() {
     });
   }, { root: content, rootMargin: `${hydrationMargin}px 0px`, threshold: 0.01 });
   folderElements.forEach((folder) => {
+    if (multiSelectMode && folder.dataset.virtual === "true") return;
     if (folder.dataset.hydrated !== "true") folderHydrationObserver.observe(folder);
+    else folder.querySelectorAll(".er-item img[data-src]").forEach(observeManagedImage);
   });
-  panel.querySelectorAll(".er-item img[data-src]").forEach(observeManagedImage);
   panel.querySelectorAll(".er-tabs .er-tab-image[data-src]").forEach(observeRailManagedImage);
   panel.querySelectorAll(".er-recent-slot .er-tab-image[data-src]").forEach(activateManagedImage);
   scheduleFolderPositionRefresh();
@@ -1164,7 +1240,8 @@ function warmClosedPanelImages() {
   const folder = folderElements.get(activePackName);
   const itemCount = preloadFolderViewport(folder, content);
   const railImages = Array.from(panel.querySelectorAll(".er-recent-slot .er-tab-image[data-src], .er-tabs .er-tab-image[data-src]"));
-  railImages.slice(0, Math.max(Math.ceil((panel.querySelector(".er-sidebar")?.clientHeight || 450) / 54) + 2, 4))
+  const rowHeight = panel.dataset.compact === "true" ? 54 : 62;
+  railImages.slice(0, Math.max(Math.ceil((panel.querySelector(".er-sidebar")?.clientHeight || 450) / rowHeight) + 2, 4))
     .forEach(activateManagedImage);
   requestAnimationFrame(() => {
     if (panel?.dataset.open !== "true") delete panel?.dataset?.warming;
@@ -1183,17 +1260,14 @@ function retainPanelImagesForReuse() {
   const tabs = panel?.querySelector?.(".er-tabs");
   if (!content) return 0;
   let retained = 0;
-  panel.querySelectorAll(".er-item img[data-src]").forEach((image) => {
-    if (isWithinPreloadRange(image, content, content.clientHeight || 450)) {
-      activateManagedImage(image);
-      retained += 1;
-    } else pauseManagedImage(image);
+  panel.querySelectorAll(".er-item img[src]").forEach((image) => {
+    if (multiSelectMode && image.closest(".er-folder").dataset.virtual === "true") return;
+    if (isWithinPreloadRange(image, content, imagePreloadMargin)) retained += 1;
+    else pauseManagedImage(image);
   });
-  panel.querySelectorAll(".er-tabs .er-tab-image[data-src]").forEach((image) => {
-    if (isWithinPreloadRange(image, tabs, tabs?.clientHeight || 108)) {
-      activateManagedImage(image);
-      retained += 1;
-    } else pauseManagedImage(image);
+  panel.querySelectorAll(".er-tabs .er-tab-image[src]").forEach((image) => {
+    if (isWithinPreloadRange(image, tabs, railPreloadMargin)) retained += 1;
+    else pauseManagedImage(image);
   });
   panel.querySelectorAll(".er-recent-slot .er-tab-image[data-src]").forEach((image) => {
     activateManagedImage(image);
@@ -1218,10 +1292,14 @@ function scheduleFolderPositionRefresh() {
     const content = panel?.querySelector?.(".er-content");
     if (!content) return;
     const contentRect = content.getBoundingClientRect();
-    folderPositions = Array.from(folderElements, ([packageName, folder]) => ({
-      packageName,
-      top: folder.getBoundingClientRect().top - contentRect.top + content.scrollTop,
-    })).sort((left, right) => left.top - right.top);
+    folderPositions = [];
+    for (const folder of content.children) {
+      if (!folder.dataset.pack || (multiSelectMode && folder.dataset.virtual === "true")) continue;
+      folderPositions.push({
+        packageName: folder.dataset.pack,
+        top: folder.getBoundingClientRect().top - contentRect.top + content.scrollTop,
+      });
+    }
   });
 }
 
@@ -1267,6 +1345,7 @@ function renderDefaultContextMenu() {
       separator.className = "er-context-separator";
       menu.append(
         separator,
+        contextButton("编辑名称", "edit-label"),
         contextButton("移动到…", "move"),
         contextButton("设为封面", "set-icon"),
         contextButton("删除", "delete-item", { danger: true }),
@@ -1325,6 +1404,7 @@ function handlePanelContextMenu(event) {
     path: item.dataset.path,
     package: item.dataset.package,
     name: item.dataset.name,
+    label: item.dataset.label || "",
     md5: item.dataset.md5,
     virtual: item.dataset.virtual === "true",
   } : { type: "pack", package: packageName };
@@ -1551,7 +1631,7 @@ function hasEditDraft() {
 
 function updateMultiSelectUi({ reconcileItems = true } = {}) {
   if (!panel?.isConnected) return;
-  if (reconcileItems) {
+  if (reconcileItems && selectedItems.size) {
     const validKeys = new Set((snapshot?.packs || []).flatMap((pack) =>
       pack.items.map((item) => getSelectionKey(pack.name, item.name))));
     selectedItems.forEach((_item, key) => {
@@ -1564,7 +1644,7 @@ function updateMultiSelectUi({ reconcileItems = true } = {}) {
   const moveButton = panel.querySelector(".er-batch-move");
   const deleteButton = panel.querySelector(".er-batch-delete");
   const completeButton = panel.querySelector(".er-edit-complete");
-  const toggleButton = panel.querySelector(".er-multi-select");
+  const toggleButton = panel.querySelector(".er-edit");
   const draftChanged = hasEditDraft();
   const changedPackCount = editDraftOrders.size + (ordersEqual(editDraftPackOrder, editOriginalPackOrder) ? 0 : 1);
   if (countElement) {
@@ -1584,10 +1664,10 @@ function updateMultiSelectUi({ reconcileItems = true } = {}) {
   if (completeButton) {
     completeButton.hidden = !multiSelectMode;
     completeButton.disabled = editSaveInFlight;
-    completeButton.textContent = editSaveInFlight ? "保存中" : "完成";
+    setActionIcon(completeButton, editSaveInFlight ? "busy" : "complete");
   }
   if (toggleButton) {
-    toggleButton.textContent = multiSelectMode ? "取消" : "多选";
+    setActionIcon(toggleButton, multiSelectMode ? "cancel" : "edit");
     toggleButton.disabled = editSaveInFlight;
   }
   if (reconcileItems) {
@@ -1595,7 +1675,8 @@ function updateMultiSelectUi({ reconcileItems = true } = {}) {
       const selectable = item.dataset.virtual !== "true";
       item.dataset.selected = String(selectable && selectedItems.has(getSelectionKey(item.dataset.package, item.dataset.name)));
       item.draggable = multiSelectMode && selectable && !editSaveInFlight;
-      item.title = multiSelectMode && selectable ? `拖动调整同一表情包内顺序；点击选择：${item.dataset.name}` : item.dataset.name;
+      if (multiSelectMode && selectable) item.title = "拖动调整同一表情包内顺序；点击选择";
+      else item.removeAttribute("title");
     });
   }
   updateActivePackTitle();
@@ -1615,33 +1696,14 @@ function clearEditSessionState() {
 }
 
 function exitMultiSelectMode() {
-  const previousActive = editPreviousActivePackName;
+  const scrollAnchor = editScrollAnchor ?? captureContentScroll();
+  activePackName = editPreviousActivePackName || activePackName;
   clearEditSessionState();
   editPreviousActivePackName = "";
-  const scrollAnchor = captureContentScroll();
+  editScrollAnchor = null;
   if (!snapshot || !panel?.isConnected) return updateMultiSelectUi();
-  activePackName = previousActive || activePackName;
   chooseValidActivePack();
   renderPanel({ scrollAnchor });
-}
-
-function cancelEditSession(event, { restore = true } = {}) {
-  event?.stopPropagation?.();
-  if (editSaveInFlight) return;
-  const content = panel?.querySelector?.(".er-content");
-  const previousScrollTop = content?.scrollTop || 0;
-  const hadDraft = hasEditDraft();
-  const previousActive = editPreviousActivePackName;
-  clearEditSessionState();
-  editPreviousActivePackName = "";
-  if (restore && snapshot && panel?.isConnected) {
-    activePackName = previousActive || activePackName;
-    chooseValidActivePack();
-    renderPanel({ jumpToActive: false });
-    const restoredContent = panel.querySelector(".er-content");
-    restoredContent.scrollTop = Math.min(previousScrollTop, Math.max(restoredContent.scrollHeight - restoredContent.clientHeight, 0));
-    if (hadDraft) showToast("已取消排序修改");
-  } else updateMultiSelectUi();
 }
 
 function resetEditBaselinesFromSnapshot() {
@@ -1661,20 +1723,26 @@ function resetEditBaselinesFromSnapshot() {
 
 function enterEditSession() {
   editPreviousActivePackName = activePackName;
+  editScrollAnchor = captureContentScroll();
   multiSelectMode = true;
   selectedItems.clear();
   resetEditBaselinesFromSnapshot();
-  if (isVirtualGroupId(activePackName)) activePackName = editDraftPackOrder[0] || "";
+  const fromVirtual = isVirtualGroupId(activePackName);
+  if (fromVirtual) activePackName = editDraftPackOrder[0] || "";
   chooseValidActivePack();
-  renderPanel();
+  renderPanel({ scrollAnchor: fromVirtual ? null : editScrollAnchor });
 }
 
-function toggleMultiSelectMode(event) {
+function toggleEditMode(event) {
   event?.stopPropagation?.();
   hideEmoticonPreview();
   closeContextMenu();
-  if (multiSelectMode) cancelEditSession(event);
-  else enterEditSession();
+  if (!snapshot || editSaveInFlight) return;
+  if (multiSelectMode) {
+    const hadDraft = hasEditDraft();
+    exitMultiSelectMode();
+    if (hadDraft) showToast("已取消排序修改");
+  } else enterEditSession();
 }
 
 function toggleSelectedItem(item) {
@@ -1746,6 +1814,7 @@ function updateSnapshotItemOrder(packageName, md5Order) {
   if (!pack) return;
   const byMd5 = new Map(pack.items.map((item) => [item.md5, item]));
   pack.items = md5Order.map((md5) => byMd5.get(md5)).filter(Boolean);
+  pack.icon = pack.items.find((item) => item.icon)?.path || pack.items[0]?.path || "";
 }
 
 function handleItemDrop(event) {
@@ -1767,6 +1836,8 @@ function handleItemDrop(event) {
   const originalOrder = editOriginalOrders.get(packageName);
   if (ordersEqual(md5Order, originalOrder)) editDraftOrders.delete(packageName);
   else editDraftOrders.set(packageName, md5Order);
+  // 取消草稿时，即使没有常用度排序，也要按原顺序复原已移动的图片。
+  grid.dataset.reordered = "true";
   updateMultiSelectUi({ reconcileItems: false });
   showToast(editDraftOrders.has(packageName) ? "顺序已调整，点击完成保存" : "已恢复这个表情包的原顺序");
 }
@@ -1874,6 +1945,7 @@ async function saveEditDraft() {
     for (const change of changes) {
       await window.emoRepoLL.reorderEmoticons(change);
       updateSnapshotItemOrder(change.package, change.md5Order);
+      invalidateVirtualGroups();
       editOriginalOrders.set(change.package, [...change.md5Order]);
       editDraftOrders.delete(change.package);
       savedPackages.push(change.package);
@@ -1908,6 +1980,7 @@ async function completeEditSession(event) {
     const scrollAnchor = captureContentScroll();
     clearEditSessionState();
     editPreviousActivePackName = "";
+    editScrollAnchor = null;
     chooseValidActivePack();
     renderPanel({ scrollAnchor });
     const savedCount = result.savedPackages.length + (result.packOrderSaved ? 1 : 0);
@@ -2007,9 +2080,8 @@ function confirmBatchDelete(event) {
 
 async function runContextMutation(label, operation) {
   try {
-    const result = await operation();
-    showToast(result?.recentWarning ? `${label}（最近记录更新失败）` : label);
-    if (result?.recentWarning) log("recent.maintenanceFailed", { label, message: result.recentWarning });
+    await operation();
+    showToast(label);
     await refreshPanel();
   } catch (error) {
     showToast(error?.message || String(error), "error");
@@ -2034,6 +2106,18 @@ async function handleContextMenuClick(event) {
       await window.emoRepoLL.openPath({ package: target.package, name: target.name });
     } else if (action === "open-pack-folder") {
       await window.emoRepoLL.openPath({ package: target.package });
+    } else if (action === "edit-label") {
+      showPanelDialog({
+        title: "编辑名称",
+        message: "最多 64 个字符，留空清除名称。",
+        inputValue: target.label,
+        confirmLabel: "保存",
+        onConfirm: async (label) => {
+          await window.emoRepoLL.setEmoticonLabel({ package: target.package, name: target.name, label });
+          await refreshPanel();
+          showToast(label ? "名称已保存" : "名称已清除");
+        },
+      });
     } else if (action === "set-icon") {
       await runContextMutation("已设为封面", () => window.emoRepoLL.setPackIcon({ package: target.package, md5: target.md5 }));
     } else if (action === "clear-icon") {
@@ -2095,11 +2179,6 @@ async function handleContextMenuClick(event) {
 
 async function handlePanelClick(event) {
   closeContextMenu();
-  const collapsedToggle = event.target.closest(".er-collapsed-toggle");
-  if (collapsedToggle) {
-    toggleCollapsedGroups();
-    return;
-  }
   const tab = event.target.closest(".er-tab");
   if (tab) {
     if (suppressTabClick) {
@@ -2129,6 +2208,8 @@ async function handlePanelClick(event) {
     await window.emoRepoLL.recordUse({ package: item.dataset.package, name: item.dataset.name });
   } catch (error) {
     log("recent.writeFailed", { message: error?.message || String(error) });
+    showToast(`已插入，使用记录保存失败：${error?.message || error}`, "error");
+    return;
   } finally {
     recentUseInFlight = false;
   }
@@ -2251,7 +2332,7 @@ function ensureEmoticonPreview() {
     emoticonPreview.className = "emorepo-ll-emoticon-preview";
     emoticonPreview.dataset.open = "false";
     emoticonPreview.setAttribute("aria-hidden", "true");
-    emoticonPreview.innerHTML = '<img src="" alt="">';
+    emoticonPreview.innerHTML = '<img alt=""><span></span>';
   }
   if (emoticonPreview.parentElement !== host) host.appendChild(emoticonPreview);
   return emoticonPreview;
@@ -2306,7 +2387,8 @@ function showEmoticonPreview(item) {
   if (!preview) return;
   const image = preview.querySelector("img");
   image.src = src;
-  image.alt = item.dataset.name || "";
+  image.alt = item.dataset.label || "表情预览";
+  preview.querySelector("span").textContent = item.dataset.label || "";
   if (!positionEmoticonPreview(item)) return;
   preview.dataset.open = "true";
   preview.setAttribute("aria-hidden", "false");
@@ -2468,14 +2550,14 @@ async function onSettingWindowCreated(view) {
             <div class="er-setting-row er-setting-row--path">
               <div class="er-setting-copy">
                 <label class="er-setting-title" for="emorepo-ll-repository">EmoRepo 仓库位置</label>
-                <div class="er-setting-description">选择遵循 EmoRepo 协议的 Git 仓库目录。插件只会读取该目录中的 JSONL 索引和图片。</div>
+                <div class="er-setting-description">选择 EmoRepo Git 仓库。旧仓库将在首次写入或拉齐远端后升级至 v3。</div>
               </div>
               <div class="er-path-row"><input id="emorepo-ll-repository" class="er-repository" type="text" readonly><button class="er-select" type="button">选择目录</button></div>
             </div>
             <div class="er-setting-row">
               <div class="er-setting-copy">
                 <label class="er-setting-title" for="emorepo-ll-device">设备 ID</label>
-                <div class="er-setting-description">用于区分不同设备各自写入的最近使用记录。</div>
+                <div class="er-setting-description">改名时合并新旧设备的最近使用和使用明细。</div>
               </div>
               <input id="emorepo-ll-device" class="er-device" type="text" spellcheck="false">
             </div>
@@ -2487,10 +2569,24 @@ async function onSettingWindowCreated(view) {
           <div class="er-settings-list">
             <div class="er-setting-row">
               <div class="er-setting-copy">
-                <label class="er-setting-title" for="emorepo-ll-recent">每台设备最近记录数</label>
-                <div class="er-setting-description">合并最近使用时，每台设备最多保留的表情数量。</div>
+                <label class="er-setting-title" for="emorepo-ll-recent">最大保留条数</label>
+                <div class="er-setting-description">每台设备的最近记录数和常用表情展示上限。设为 0 停止写入最近使用。</div>
               </div>
               <input id="emorepo-ll-recent" class="er-recent" type="number" min="0" max="1000">
+            </div>
+            <div class="er-setting-row">
+              <div class="er-setting-copy">
+                <label class="er-setting-title" for="emorepo-ll-record-usage">记录使用明细</label>
+                <div class="er-setting-description">记录每次插入，近 30 天保留明细，更早按月统计。关闭后保留历史。</div>
+              </div>
+              <label class="er-switch"><input id="emorepo-ll-record-usage" class="er-record-usage" type="checkbox"><span class="er-switch-track"></span></label>
+            </div>
+            <div class="er-setting-row">
+              <div class="er-setting-copy">
+                <label class="er-setting-title" for="emorepo-ll-sort-usage">按常用度排序</label>
+                <div class="er-setting-description">开启后用常用表情替代最近使用，包内也按常用度排序。需开启使用明细。</div>
+              </div>
+              <label class="er-switch"><input id="emorepo-ll-sort-usage" class="er-sort-usage" type="checkbox"><span class="er-switch-track"></span></label>
             </div>
             <div class="er-setting-row">
               <div class="er-setting-copy">
@@ -2522,7 +2618,7 @@ async function onSettingWindowCreated(view) {
               </div>
               <div class="er-setting-row">
                 <div class="er-setting-copy">
-                  <label class="er-setting-title" for="emorepo-ll-recent-delay">最近使用同步延迟</label>
+                  <label class="er-setting-title" for="emorepo-ll-recent-delay">使用记录同步延迟</label>
                   <div class="er-setting-description">记录使用后等待多少分钟再同步；设为 0 表示立即同步。</div>
                 </div>
                 <input id="emorepo-ll-recent-delay" class="er-recent-delay" type="number" min="0" max="1440">
@@ -2544,6 +2640,8 @@ async function onSettingWindowCreated(view) {
   const pathInput = view.querySelector(".er-repository");
   const deviceInput = view.querySelector(".er-device");
   const recentInput = view.querySelector(".er-recent");
+  const recordInput = view.querySelector(".er-record-usage");
+  const sortInput = view.querySelector(".er-sort-usage");
   const columnsInput = view.querySelector(".er-columns");
   const gitEnabledInput = view.querySelector(".er-git-enabled");
   const gitIntervalInput = view.querySelector(".er-git-interval");
@@ -2552,6 +2650,11 @@ async function onSettingWindowCreated(view) {
   const message = view.querySelector(".er-message");
   const gitFields = view.querySelector(".er-git-fields");
   const gitFieldInputs = Array.from(gitFields.querySelectorAll("input"));
+  let sortPreference = false;
+  const updateSortSwitch = () => {
+    sortInput.disabled = !recordInput.checked;
+    sortInput.checked = recordInput.checked && sortPreference;
+  };
   let autoSaveTimer = null;
   let saveRevision = 0;
   let saveChain = Promise.resolve();
@@ -2568,6 +2671,9 @@ async function onSettingWindowCreated(view) {
     pathInput.value = value.repositoryPath || "";
     deviceInput.value = value.deviceId || "";
     recentInput.value = String(value.recentLimit ?? 30);
+    recordInput.checked = value.recordUsage === true;
+    sortPreference = value.sortByUsage;
+    updateSortSwitch();
     columnsInput.value = String(value.columns ?? 4);
     gitEnabledInput.checked = value.gitSyncEnabled === true;
     gitIntervalInput.value = String(value.gitSyncIntervalMinutes ?? 30);
@@ -2589,8 +2695,10 @@ async function onSettingWindowCreated(view) {
   };
   const collectConfig = () => ({
     repositoryPath: pathInput.value,
-    deviceId: deviceInput.value,
+    deviceId: deviceInput.value.trim(),
     recentLimit: Number(recentInput.value),
+    recordUsage: recordInput.checked,
+    sortByUsage: sortPreference,
     columns: Number(columnsInput.value),
     gitSyncEnabled: gitEnabledInput.checked,
     gitSyncIntervalMinutes: Number(gitIntervalInput.value),
@@ -2600,6 +2708,10 @@ async function onSettingWindowCreated(view) {
   const saveNow = async (revision = ++saveRevision) => {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = null;
+    if (!deviceInput.value.trim()) {
+      setMessage("设备 ID 不能为空。", "error");
+      return null;
+    }
     const invalidNumber = numericInputs.find((input) => !input.disabled && !isValidIntegerInput(input));
     if (invalidNumber) {
       setMessage("请输入范围内的整数后再自动保存。", "error");
@@ -2637,7 +2749,17 @@ async function onSettingWindowCreated(view) {
     updateGitFields();
     saveNow(++saveRevision);
   });
-  [deviceInput, recentInput, columnsInput, gitIntervalInput, recentDelayInput, commitMessageInput].forEach((input) => {
+  // An intermediate device ID must never merge another device's files while typing.
+  deviceInput.addEventListener("change", () => saveNow(++saveRevision));
+  recordInput.addEventListener("change", () => {
+    updateSortSwitch();
+    saveNow(++saveRevision);
+  });
+  sortInput.addEventListener("change", () => {
+    sortPreference = sortInput.checked;
+    saveNow(++saveRevision);
+  });
+  [recentInput, columnsInput, gitIntervalInput, recentDelayInput, commitMessageInput].forEach((input) => {
     input.addEventListener("input", () => scheduleAutoSave());
     input.addEventListener("change", () => saveNow(++saveRevision));
   });
@@ -3030,7 +3152,15 @@ window.addEventListener("resize", () => {
 });
 globalThis.navigation?.addEventListener?.("navigatesuccess", handleNavigationSuccess);
 window.emoRepoLL?.onConfigChanged?.((value) => {
+  const heightOnly = config && Object.keys(value).every((key) => key === "panelHeight" || value[key] === config[key]);
   config = value;
+  if (heightOnly) {
+    if (panel?.dataset.open === "true") {
+      updatePanelGeometry();
+      startPanelObservers();
+    }
+    return;
+  }
   snapshot = null;
   invalidateVirtualGroups();
   panelContentDirty = true;
@@ -3040,7 +3170,7 @@ window.emoRepoLL?.onRepositoryChanged?.((value) => {
   if (value?.reason && value.reason === internalRepositoryMutationReason) return;
   if (value?.reason === "reorder-emoticons" && editSaveInFlight && pendingReorderPackages.has(value?.result?.package)) return;
   if (value?.reason === "reorder-packs" && editSaveInFlight) return;
-  if (value?.reason === "recent-use" && applyRecentSnapshot(value.recent, value.repositoryRevision)) {
+  if (value?.reason === "recent-use" && applyRecentSnapshot(value.recent, value.repositoryRevision, value.usage)) {
     if (panel?.dataset.open === "true" && !recentUseInFlight) {
       renderPanel();
       panelContentDirty = false;

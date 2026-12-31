@@ -1,10 +1,20 @@
 import { protocolFail } from "./errors.mjs";
+import { parseIndexLines } from "./index-lines.mjs";
 import { requireSafePathSegment } from "./path-segment.mjs";
 import { int64ToString, normalizeNonNegativeInt64, parseNonNegativeInt64Token } from "./time.mjs";
 
 export const supportedExtensions = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-const fields = new Set(["name", "md5", "ext", "time", "icon"]);
+const fields = new Set(["name", "md5", "ext", "time", "icon", "label"]);
 const md5Pattern = /^[0-9a-f]{32}$/u;
+
+export function normalizeLabel(value) {
+  if (typeof value !== "string" || /[\p{Cc}\u2028\u2029]/u.test(value)) {
+    protocolFail("label 必须是单行文本，不能包含控制字符");
+  }
+  const label = value.trim();
+  if ([...label].length > 64) protocolFail("label 最多 64 个字符");
+  return label;
+}
 
 function validateRecord(record, location) {
   if (!record || typeof record !== "object" || Array.isArray(record)) protocolFail(`${location} must be a JSON object`);
@@ -20,7 +30,8 @@ function validateRecord(record, location) {
   if (!name.toLowerCase().endsWith(`.${record.ext}`)) protocolFail(`${location} name extension does not match ext`);
   const time = normalizeNonNegativeInt64(record.time, `${location} time`);
   if (Object.hasOwn(record, "icon") && record.icon !== true) protocolFail(`${location} icon must be true or omitted`);
-  return { name, md5: record.md5, ext: record.ext, time, ...(record.icon === true ? { icon: true } : {}) };
+  const label = Object.hasOwn(record, "label") ? normalizeLabel(record.label) : "";
+  return { name, md5: record.md5, ext: record.ext, time, ...(record.icon === true ? { icon: true } : {}), ...(label ? { label } : {}) };
 }
 export function validateEmoticonIndex(records) {
   if (!Array.isArray(records)) protocolFail("index records must be an array");
@@ -42,27 +53,18 @@ function extractTimeToken(line, lineNumber) {
   return parseNonNegativeInt64Token(match[1], `index.jsonl line ${lineNumber} time`);
 }
 
-export function parseIndexJsonl(content) {
-  if (content.startsWith("\uFEFF")) protocolFail("index.jsonl must not contain a UTF-8 BOM");
-  const records = [];
-  content.split("\n").forEach((rawLine, index) => {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (!line.trim()) return;
-    let value;
-    try {
-      value = JSON.parse(line);
-    } catch (error) {
-      protocolFail(`index.jsonl line ${index + 1} is not valid JSON`, { cause: error });
-    }
-    value.time = extractTimeToken(line, index + 1);
-    records.push(validateRecord(value, `index.jsonl line ${index + 1}`));
-  });
+export function parseIndexJsonl(content, onLegacy) {
+  const records = parseIndexLines(content, "md5", (value, location, line, number) => {
+    value.time = extractTimeToken(line, number);
+    return value;
+  }, onLegacy);
   return validateEmoticonIndex(records);
 }
 
 function serializeRecord(record) {
   const icon = record.icon === true ? `,"icon":true` : "";
-  return `{"name":${JSON.stringify(record.name)},"md5":${JSON.stringify(record.md5)},"ext":${JSON.stringify(record.ext)},"time":${int64ToString(record.time)}${icon}}`;
+  const label = record.label ? `,"label":${JSON.stringify(record.label)}` : "";
+  return `{"name":${JSON.stringify(record.name)},"md5":${JSON.stringify(record.md5)},"ext":${JSON.stringify(record.ext)},"time":${int64ToString(record.time)}${icon}${label}}`;
 }
 
 export function serializeIndexJsonl(records) {

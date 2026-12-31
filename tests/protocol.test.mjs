@@ -11,9 +11,12 @@ test("root index round trips collapsed records with fixed fields", () => {
   assert.equal(serializeRootIndexJsonl(records), source);
 });
 test("root index rejects unknown fields, false collapsed and reserved names", () => {
-  assert.throws(() => parseRootIndexJsonl('{"name":"x","order":1}\n'), /unknown fields/);
+  assert.throws(() => parseRootIndexJsonl('{"name":"x","other":1}\n'), /unknown fields/);
+  for (const name of ["__emorepo_usage", "__emorepo_recent", "__emorepo_version.json", "index.jsonl", ".git", ".hidden"]) {
+    assert.throws(() => parseRootIndexJsonl(JSON.stringify({ name })), /保留路径/);
+  }
   assert.throws(() => parseRootIndexJsonl('{"name":"x","collapsed":false}\n'), /true or omitted/);
-  assert.throws(() => parseRootIndexJsonl('{"name":"recent"}\n'), /reserved/);
+  assert.throws(() => parseRootIndexJsonl('{"name":"recent"}\n'), /保留路径/);
 });
 
 test("pack index preserves line order and int64 tokens", () => {

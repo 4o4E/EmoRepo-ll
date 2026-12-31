@@ -12,10 +12,14 @@ export function requireSafePathSegment(value, field = "value") {
   }
   return value;
 }
+export function isReservedPackName(value) {
+  return value.startsWith(".") || /^(?:recent|__emorepo_recent|__emorepo_usage|__emorepo_version\.json|index\.jsonl)$/iu.test(value);
+}
+
 export function requireSafePackName(value, field = "pack name") {
   requireSafePathSegment(value, field);
-  if (value === "recent" || value === ".git" || value.startsWith(".")) {
-    protocolFail(`${field} is reserved: ${value}`);
+  if (isReservedPackName(value)) {
+    protocolFail(`表情包名称 ${value} 占用了协议保留路径，请先移走同名表情包`);
   }
   return value;
 }

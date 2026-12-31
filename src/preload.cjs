@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld(
     probeImportSource: (request) => ipcRenderer.invoke(`${CHANNEL}.probeImportSource`, request),
     copyImage: (request) => ipcRenderer.invoke(`${CHANNEL}.copyImage`, request),
     openPath: (request) => ipcRenderer.invoke(`${CHANNEL}.openPath`, request),
+    setEmoticonLabel: (request) => ipcRenderer.invoke(`${CHANNEL}.setEmoticonLabel`, request),
     setPackIcon: (request) => ipcRenderer.invoke(`${CHANNEL}.setPackIcon`, request),
     setPackCollapsed: (request) => ipcRenderer.invoke(`${CHANNEL}.setPackCollapsed`, request),
     createPackAndMove: (request) => ipcRenderer.invoke(`${CHANNEL}.createPackAndMove`, request),

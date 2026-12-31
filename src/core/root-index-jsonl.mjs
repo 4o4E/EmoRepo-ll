@@ -1,4 +1,5 @@
 import { protocolFail } from "./errors.mjs";
+import { parseIndexLines } from "./index-lines.mjs";
 import { requireSafePackName } from "./path-segment.mjs";
 
 const fields = new Set(["name", "collapsed"]);
@@ -24,21 +25,8 @@ export function validateRootIndex(records) {
   return result;
 }
 
-export function parseRootIndexJsonl(content) {
-  if (content.startsWith("\uFEFF")) protocolFail("root index.jsonl must not contain a UTF-8 BOM");
-  const records = [];
-  content.split("\n").forEach((rawLine, index) => {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (!line.trim()) return;
-    let value;
-    try {
-      value = JSON.parse(line);
-    } catch (error) {
-      protocolFail(`root index.jsonl line ${index + 1} is not valid JSON`, { cause: error });
-    }
-    records.push(validateRecord(value, `root index.jsonl line ${index + 1}`));
-  });
-  return validateRootIndex(records);
+export function parseRootIndexJsonl(content, onLegacy) {
+  return validateRootIndex(parseIndexLines(content, "name", validateRecord, onLegacy));
 }
 
 export function serializeRootIndexJsonl(records) {
